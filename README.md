@@ -1,0 +1,181 @@
+# dsh-image-studio · 生图工作台
+
+在 DeepSeek Harness 里直接画图：**GPT-image 系列**（`/images/generations` + `/images/edits`）和 **Gemini Nano Banana**（`generateContent`）两套协议装进同一个插件，换中转站、换 key、换默认模型都在对话里改，改完立即生效。
+
+- 文生图：一句话直接出图。
+- 改图：给参考图就走 edits 接口，保脸、保构图、换衣服换背景。
+- 尺寸随便写：`size` 填 `宽x高` 就行（`1024x1024`、`1280x720`、`2048x1152`…），不限于预置档。
+- 换线路：`image_config` 一条命令切中转站 / 切 key / 切默认模型，不用重启；线路也能随便加、随便删。
+- 历史：每张图都记进 `$DSH_HOME/image-studio/history.json`，面板里能放大看、直出高清、复用参数、拿去改图、改提示词、删记录（可连图一起删）。
+- 落地：图片写进工作区，返回绝对路径，agent 用 `read_image` 打开给你看。
+- 可视化：侧栏 🎨 按钮开面板，不写参数也能出图、看历史、管线路（见第七节）。
+
+---
+
+## 一、安装
+
+插件在 `plugins/dsh-image-studio/`，装进 profile 三步（已经装好的机器可以跳过）：
+
+```powershell
+# 1) 把包挂进 profile 的 node_modules
+cmd /c mklink /J "C:\Users\<你>\.dsh\profiles\desktop\node_modules\dsh-image-studio" "D:\...\default-workspace\plugins\dsh-image-studio"
+
+# 2) profile 的 package.json 里登记依赖（这一条决定「安装来源」能不能显示、能不能一键卸载）
+#    dependencies: { "dsh-image-studio": "link:D:\\...\\default-workspace\\plugins\\dsh-image-studio" }
+
+# 3) dsh.profile.bundles 数组里加 "dsh-image-studio"
+```
+
+改完 **重启 DSH**（插件源码是启动时加载的，之后改代码也要重启）。重启后对话里会出现两个工具：`image_generate`、`image_config`。
+
+装好之后，DSH 侧栏的「插件」页里能找到它——点进去就是本文档（`docs/USAGE.zh.md`）、安装来源（`link:D:\...`）、版本号，右上角还能直接卸载（卸载只删依赖与行，不动 `~/.dsh/image-studio/` 里的设置与历史）。
+
+## 二、配置中转站和 key
+
+三种方式，任选：
+
+1. **让 agent 存**（推荐，跨重启保留）：
+
+   ```
+   image_config action=set provider=queqiao-gpt apiKey=sk-xxxx
+   ```
+
+   写进 `%USERPROFILE%\.dsh\image-studio\settings.json`，立刻生效。
+
+2. **面板里填**：侧栏 🎨 → 「线路」页签 → 粘 key → 保存（见第七节）。
+
+3. **环境变量**：设 `QUEQIAO_KEY=sk-xxxx` 再重启 DSH。
+
+线路默认三条，开箱即用（`cordis.patch.yml` 里是出厂值）：
+
+| 线路 id | 协议 | 默认模型 | 计费 |
+|---|---|---|---|
+| `queqiao-gpt` | OpenAI images（native） | `gpt-image-2.6-flare` | 按 token |
+| `queqiao-gpt-cheap` | OpenAI images（native） | `gpt-image-2.6-flare-th` | 按次，1K 约 ¥0.08 |
+| `queqiao-gemini` | Gemini native | `gemini-3-pro-image` | 按次，约 ¥0.18 |
+
+换中转站只改 baseUrl：
+
+```
+image_config action=set provider=queqiao-gpt baseUrl=https://你的中转/v1 apiKey=sk-yyyy
+```
+
+**baseUrl 带不带 `/v1` 都行**：写 `https://你的中转` 会自动补 `/v1` 再试，404 就退回原样再试一次；写 `https://你的中转/v1`、`https://你的中转/openai/v1`（末段是版本号）则原样使用，尾部多余斜杠会被吃掉。Gemini 线路反过来，`/v1`、`/v1beta` 都会被剥掉再拼 `/v1beta/models/X:generateContent`。
+
+看当前配置：`image_config action=show`；测通不通：`image_config action=test provider=queqiao-gpt`。
+
+## 三、怎么画
+
+```
+# 文生图
+image_generate prompt="一只戴红围巾的柴犬，扁平插画风，米白背景" quality=low size=1024x1024
+
+# 改图（保脸换装）：referenceImages 给原图绝对路径
+image_generate prompt="换成黑色缎面吊带 + 白色毛绒外套，脸和发型不要变" referenceImages=["D:\...\ref.png"] quality=high
+
+# Nano Banana（比例 + 分辨率档，图里能写中文）
+image_generate provider=queqiao-gemini prompt="水彩橘猫，图里写「午睡」" aspectRatio=16:9 imageSize=2K
+```
+
+出图会存到工作区 `images/`（或你 `outputDir` 指定的地方），文件名 `img-YYYYMMDD-HHMMSS-<4位>.<fmt>`，返回值里有 `files` 绝对路径和耗时 `seconds`。
+
+## 四、参数速查
+
+| 参数 | 说明 |
+|---|---|
+| `prompt` | 必填。中文就行，模型都吃中文 |
+| `provider` | 线路 id，不填走默认线路 |
+| `model` | 覆盖线路默认模型 |
+| `size` | 自定义 `宽x高`，如 `1024x1024` / `1280x720` / `1536x1024` / `2048x2048` / `auto`，GPT 线路用 |
+| `quality` | `low` / `medium` / `high` / `auto`，GPT 线路用，直接影响价格 |
+| `aspectRatio` | `1:1` `16:9` `9:16` `4:3` …，Gemini 线路用 |
+| `imageSize` | `1K` / `2K` / `4K`，Gemini 线路用，同价 |
+| `n` | 张数（1–4），按张线性涨价 |
+| `referenceImages` | 参考图绝对路径数组，给 1 张就自动走改图 |
+| `outputDir` | 临时改落盘目录 |
+| `fmt` | `png`（默认）/ `jpg` / `webp` |
+| `timeoutMs` | 默认 600000，改图慢，别往下调 |
+
+## 五、模型怎么选
+
+| 模型 | 线路 | 适合 | 备注 |
+|---|---|---|---|
+| `gpt-image-2.6-flare` | queqiao-gpt | 通用、快、便宜 | 默认 |
+| `gpt-image-2.6-sunburst` | queqiao-gpt | 人像保脸、细节多 | 改图首选 |
+| `gpt-image-2` | queqiao-gpt | 最便宜的老版本 | 便宜但风格旧 |
+| `gpt-image-2.6-flare-th` 等带 `-th` | queqiao-gpt-cheap | 按次计费，1K 约 ¥0.08/张 | 只有 generations，没有 edits |
+| `gemini-3-pro-image` | queqiao-gemini | 中文文字渲染、4K、同价高分辨率 | 就是 Nano Banana Pro |
+| `gemini-nano-banana-2.1` | queqiao-gemini | 便宜的 Nano Banana | 约 ¥0.12/张 |
+
+## 六、怎么生图便宜
+
+1. **草稿全用 `quality=low`**：1024² 约 ¥0.05/张，比 medium（约 ¥0.39）省 8 倍。构图对了再 `high` 出定稿。
+2. **要反复试就换按次线路**：`provider=queqiao-gpt-cheap`，模型名带 `-th`，¥0.08/张封顶，不按 token 跳。
+3. **Gemini 同价拿高分辨率**：`1K`/`2K`/`4K` 一个价，别在 1K 上纠结，直接 `imageSize=2K`。
+4. **别用 `n>1` 抽卡**：抽卡成本是线性的，先 low 出一张，看方向对不对。
+5. **改图比重新生成便宜**：改图只改局部，比让模型整张重画省 token 也可控；但改图很慢（low + 1024 实测约 7 分钟），提前排好队。
+6. **prompt 一次写全**：尺寸、风格、光线、构图、禁止项一次说清，少一次重抽就是省一张的钱。
+7. **多人像/商品图固定一套提示词模板**：批量套用，减少废片率。
+8. **「直出高清（high）」只在定稿时按**：它等价于 quality=high + 尺寸翻倍，按 GPT 生图（官 key 直连）那套 token 计费，比 low+1024² 贵一个量级（medium≈¥0.39/张，high 更高）；先用 low 挑构图，最后再点一次高清。
+
+## 七、可视化面板（插件栏里那个 🎨）
+
+装好并**重启 DSH** 之后，侧栏底部（工作区列表下面）会多出一个 **🎨 生图** 按钮。点它弹出整屏面板，不用再让 agent 敲参数：
+
+| 页签 | 干什么 |
+|---|---|
+| **出图** | 填提示词、选线路和模型、尺寸框可以**直接填 `宽x高`**（下面有预置档可以点）、挑质量（Gemini 线路自动换成「比例 + 1K/2K/4K」档）、可填参考图绝对路径做改图，点「出图」直接看结果缩略图和落盘绝对路径。**模型框跟线路联动**：换线路自动切到这条线路的默认模型；线路里勾了几个，这里就**只有那几个**候选（下拉里不会冒出中转站的全量模型），想敲列表外的手点「手动输入」 |
+| **历史** | 每次出图（面板出的、对话里出的都算）都在这儿：缩略图 + 提示词 + 线路/模型/尺寸/耗时。**缩略图点一下就放大**（浮层里看大图，点背景/「关闭」退出，不再跳新标签）。每条能 **直出高清（high）**（同一提示词再画一张：quality 抬到 high，尺寸不够大自动翻倍、封顶 4096；Gemini 线路换成 4K 档）、**复用参数**（推回出图页）、**拿这张改图**（自动把它填成参考图）、**改提示词**、**删记录**、**删记录+图**（连磁盘文件一起删），顶上「清空记录」一次清完（只清记录，不删图） |
+| **线路** | 每条线路的 baseUrl / 协议 / 默认模型 / key 都能改（key 输入框留空 = 不改），带「保存」「测连通」「删除线路」；**「获取模型」**用当前 baseUrl + key 拉一份模型清单，勾哪个就把名字写进「默认模型」（可勾多个，会自动用逗号拼起来；带 ● 的是看着能生图的）；底部「+ 新增线路」自己填 baseUrl + key + 获取模型勾一个，就能加一条任意中转站；还显示默认线路、出图目录、设置文件位置 |
+> 删掉的出厂线路会记在 `removedProviders` 里，重启不会自己复活；想找回来就用「+ 新增线路」把 id 写成 `queqiao-gpt` 之类重新加。
+
+面板背后是本机 HTTP 接口，只有 127.0.0.1 能访问（外网地址一律 403）：
+
+```
+GET  /_dsh-image-studio/config            读线路配置（key 只回掩码和“有没有”）
+POST /_dsh-image-studio/config            改配置，字段同 image_config 的 set；op=delete-provider 删线路
+GET  /_dsh-image-studio/test?provider=    列该线路可用模型
+POST /_dsh-image-studio/models            拿一份模型清单：{baseUrl, apiKey, kind}（已存在的线路也可以只给 {provider} 复用保存的 key）
+POST /_dsh-image-studio/generate          出图，body 同 image_generate 的参数（会自动记进历史）
+GET  /_dsh-image-studio/history           读历史记录
+POST /_dsh-image-studio/history           {op:"clear"} 清空；{op:"edit",id,prompt} 改提示词；{id} 删一条；{id,withFile:true} 连图一起删
+GET  /_dsh-image-studio/file?p=<绝对路径>  回显图片（只放行工作区、出图目录和本进程刚生成的图）
+```
+
+面板和 agent 工具共用同一份设置文件 `$DSH_HOME/image-studio/settings.json`：面板里改完，agent 下一次 `image_generate` 立刻按新配置走；反过来 agent 用 `image_config action=set` 改的，刷新面板就能看到。
+
+> 面板是 Web 客户端插件（`client.js`），改完要重启 DSH 才生效；在源码仓里跑 `pnpm run dev:web` 才有热替换。
+
+## 七点五、在「插件」页里长什么样
+
+DSH 侧栏的「插件」页会把本插件当成一个 **bundle（包）** 列在已安装里，点进去看到的东西全部来自包里的静态文件，不需要额外写界面：
+
+| 显示 | 来源 |
+|---|---|
+| 图标 | `package.json` 的 `icon: "assets/icon.svg"`（相对路径、必须留在包内、≤256 KiB，支持 svg/png/jpg/webp） |
+| 标题 / 一句话简介 | `locale/zh.json`、`locale/en.json` 里的 `meta.title` / `meta.description`（缺了会退回包名与 `description`，所以两个文件都要有 `en.json` 做基准） |
+| 使用说明（详情页正文） | `locale/<语言>.json` 的 `meta.detail` 指向的 Markdown：中文 → `docs/USAGE.zh.md`，英文 → `docs/USAGE.md`；不写 `meta.detail` 就退回包根的 `README.md` |
+| 版本 | `package.json` 的 `version` |
+| 安装来源 | profile `package.json` 的 `dependencies` 里记的 spec（本地装的会显示成 `link:D:\...`）；**没有这条依赖就只有「行」没有「来源」，卸载按钮也按不到 pnpm** |
+| 卸载 | 有依赖记录且不是 DSH 自带包 → 可卸载（跑 `pnpm remove` 再删 `dsh.profile.bundles` 里的行）；出厂可选包与安装目录自带的包不可卸载 |
+
+两个硬条件：`exports` 必须放行 `./locale/*.json`、`./icon`（否则读不到标题与图），`dsh.bundle.patch` 必须指向真实的 `cordis.patch.yml`（否则整包被当成「不是 bundle」）。这三件事由 `tools/test-manifest.mjs` 一次验完（36 项）：
+
+## 八、踩坑记录
+
+- **`fetch failed` / 「连不上」但 curl 能通**：DSH 在 Electron 里，主进程 `fetch` 走 Chromium 网络栈会吃系统/环境代理（本机 `HTTP_PROXY=127.0.0.1:10809` 对部分中转站规则失效）。插件现在用 `src/transport.js` 的 `node:http(s)` 直连（`agent:false`），不再受代理影响；报错里也会写「插件是直连，不走系统代理」。
+- **`Image generation is not enabled for this group` / `分组 xxx 下模型 yyy 无可用渠道`**：key 建错了分组，不是插件问题。去中转站控制台新建 key 时把分组选成「GPT 生图」/「Gemini 生图」（按次计费的模型名还要带 `-th`）。
+- **「改提示词」点保存后记录没了？**（0.1.x 的 bug，已修）客户端漏发 `op:'edit'`，宿主把这只请求当成「删记录」执行了。现在客户端一定带 `op:'edit'`，宿主也做了兜底：`POST /history` 只要带了 `prompt` 字段就按改提示词处理，不再默认当删除。已经丢掉的记录找不回来，但如果图片还在磁盘上，可以用 `tools/rebuild-history.mjs` 从图重建记录：
+  ```
+  ELECTRON_RUN_AS_NODE=1 node tools/rebuild-history.mjs --dry      # 先看会补多少
+  ELECTRON_RUN_AS_NODE=1 node tools/rebuild-history.mjs            # 真的补进历史
+  ELECTRON_RUN_AS_NODE=1 node tools/rebuild-history.mjs D:\pics\out # 指定别的出图目录
+  ```
+  重建的记录提示词是 `(重建：原提示词已丢失)`，图、路径、时间都是真的。
+- `input_fidelity` 参数中转站不支持，会直接 `Unknown parameter`。保脸靠 `sunburst` + 提示词「不变清单」。
+- `edits` 接口只认 multipart；参考图超过 1 张时字段名是 `image[]`。
+- 中转返回 503 `model_not_found` 见于 **Gemini 模型打到 GPT 分组**：换 Gemini 分组的 key。
+- 出图很慢时（改图 5–10 分钟），别以为挂了，`image_generate` 的超时给到 10 分钟。
+- 离线自检：`tools/smoke.mjs`（真出图，`SMOKE_SKIP=1` 只跑配置）、`tools/test-panel.mjs`（面板接口 26 项，含本地假中转站验证「不带 /v1 自动回退」）、`tools/test-client.mjs`（客户端槽注册 + 三个页签渲染）、`tools/test-history-e2e.mjs`（临时家里真画一张，验证历史记录，`SMOKE_SKIP=1` 只验历史读写）。自检会自己造临时 `DSH_HOME`，不会动你的真实设置。
+
+排障细节见 [docs/DETAIL.md](docs/DETAIL.md)。

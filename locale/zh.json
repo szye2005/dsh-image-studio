@@ -1,0 +1,13 @@
+{
+  "meta": {
+    "title": "生图工作台",
+    "description": "接中转站画图：GPT-image 与 Gemini Nano Banana 两套协议，支持参考图改图（保脸换装）、换接口换 key、自定义尺寸与历史记录。",
+    "detail": "docs/USAGE.zh.md"
+  },
+  "data": {
+    "tools": {
+      "image_generate": "在 DSH 里直接生图/改图（中转站 GPT-image 或 Gemini Nano Banana）",
+      "image_config": "查看/切换生图线路、中转站地址、key、默认模型与出图目录"
+    }
+  }
+}

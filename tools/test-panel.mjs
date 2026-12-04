@@ -1,0 +1,267 @@
+/**
+ * 面板接口的离线自检：不起 DSH、不花 token，只把 webServer 换成假货，
+ * 然后按浏览器的方式请求 /config、/config(POST)、/file，检查返回值。
+ *
+ * 用法：ELECTRON_RUN_AS_NODE=1 node tools/test-panel.mjs
+ */
+import { Readable } from 'node:stream'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+process.env.DSH_HOME = await mkdtemp(join(tmpdir(), 'dsh-image-panel-'))
+process.env.QUEQIAO_KEY = 'sk-panel-test'
+
+const { apply } = await import('../src/index.js')
+const { openaiRoots } = await import('../src/providers.js')
+
+const routes = new Map()
+const registered = new Map()
+const ctx = {
+  tools: { register(tool) { registered.set(tool.name, tool); return () => registered.delete(tool.name) } },
+  webServer: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
+  logger: { info() {}, warn(message) { console.log('[warn]', message) } },
+  effect(fn) { const dispose = fn(); return dispose },
+  on() { return () => {} },
+}
+
+apply(ctx, {
+  defaultProvider: 'queqiao-gpt',
+  providers: [
+    { id: 'queqiao-gpt', label: 'GPT', kind: 'openai-images', baseUrl: 'https://queqiaoapi.com/v1', defaultModel: 'gpt-image-2.6-flare' },
+  ],
+})
+
+function check(label, ok, extra = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${extra ? ' — ' + extra : ''}`)
+  if (!ok) process.exitCode = 1
+}
+
+const route = routes.get('/_dsh-image-studio')
+check('路由挂上 /_dsh-image-studio', Boolean(route), route ? route.kind : 'missing')
+
+async function call(method, path, body) {
+  const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : [])
+  req.method = method
+  req.url = path
+  req.socket = { remoteAddress: '127.0.0.1' }
+  const out = { status: 0, headers: {}, body: '' }
+  const res = {
+    writeHead(status, headers) { out.status = status; out.headers = headers },
+    end(chunk) { if (chunk) out.body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk },
+  }
+  await route.handler(req, res)
+  return out
+}
+
+const config = await call('GET', '/_dsh-image-studio/config')
+const payload = JSON.parse(config.body)
+check('GET /config 200 且有线路', config.status === 200 && payload.providers?.length === 1, JSON.stringify(payload.providers?.[0]?.id))
+check('key 已脱敏', payload.providers?.[0]?.hasKey === true && !config.body.includes('sk-panel-test'))
+
+const saved = await call('POST', '/_dsh-image-studio/config', { provider: 'queqiao-gpt', baseUrl: 'https://relay.example/v1' })
+const savedBody = JSON.parse(saved.body)
+check('POST /config 改 baseUrl 生效', saved.status === 200 && savedBody.providers?.[0]?.baseUrl === 'https://relay.example/v1')
+
+const forged = await call('POST', '/_dsh-image-studio/config', { provider: 'queqiao-gpt', apiKey: 'sk-new-key-abcdefghijklmnop' })
+check('POST /config 换 key', forged.status === 200 && JSON.parse(forged.body).providers[0].keyHint.includes('sk-new'))
+
+const remote = await (async () => {
+  const req = Readable.from([])
+  req.method = 'GET'
+  req.url = '/_dsh-image-studio/config'
+  req.socket = { remoteAddress: '10.0.0.8' }
+  const out = { status: 0, body: '' }
+  await route.handler(req, {
+    writeHead(status) { out.status = status },
+    end(chunk) { if (chunk) out.body += chunk },
+  })
+  return out
+})()
+check('外网地址访问被拒', remote.status === 403, String(remote.status))
+
+const missing = await call('GET', '/_dsh-image-studio/nope')
+check('未知接口 404', missing.status === 404)
+
+/* ---------------- 线路增删 ---------------- */
+const added = await call('POST', '/_dsh-image-studio/config', {
+  provider: 'my-relay',
+  label: '自己的中转站',
+  baseUrl: 'https://my.relay/v1',
+  apiKey: 'sk-mine-1234567890',
+  defaultModel: 'gpt-image-2.6-flare',
+  kind: 'openai-images',
+})
+const addedBody = JSON.parse(added.body)
+check('新增自定义线路', added.status === 200 && addedBody.providers.some(item => item.id === 'my-relay'), addedBody.providers?.map(item => item.id).join(','))
+
+const removed = await call('POST', '/_dsh-image-studio/config', { op: 'delete-provider', provider: 'my-relay' })
+check('删除线路', removed.status === 200 && !JSON.parse(removed.body).providers.some(item => item.id === 'my-relay'))
+
+const noSuch = await call('POST', '/_dsh-image-studio/config', { op: 'delete-provider', provider: 'ghost' })
+check('删不存在的线路报错', noSuch.status === 500, String(noSuch.status))
+
+/* ---------------- 获取模型 ---------------- */
+const noBase = await call('POST', '/_dsh-image-studio/models', { apiKey: 'sk-x' })
+check('获取模型缺 baseUrl 报错', noBase.status === 400, String(noBase.status))
+
+const originalFetch = globalThis.fetch
+// 本地起两个假中转站：relayA 正常，relayB 的 /v1/models 故意 404（拿来验回退）
+const { createServer } = await import('node:http')
+const MODELS = JSON.stringify({
+  data: [{ id: 'gpt-4o' }, { id: 'gpt-image-2.6-flare' }, { id: 'gemini-3-pro-image' }, { id: 'text-embedding-3' }],
+})
+const okRelay = createServer((req, res) => {
+  res.writeHead(200, { 'content-type': 'application/json' })
+  res.end(MODELS)
+})
+const hits = []
+const v1BrokenRelay = createServer((req, res) => {
+  hits.push(req.url)
+  if (req.url.startsWith('/v1/models')) {
+    res.writeHead(404, { 'content-type': 'application/json' })
+    res.end('{"error":"Not Found"}')
+    return
+  }
+  res.writeHead(200, { 'content-type': 'application/json' })
+  res.end(MODELS)
+})
+await new Promise(done => okRelay.listen(0, '127.0.0.1', done))
+await new Promise(done => v1BrokenRelay.listen(0, '127.0.0.1', done))
+const okBase = `http://127.0.0.1:${okRelay.address().port}`
+const brokenBase = `http://127.0.0.1:${v1BrokenRelay.address().port}`
+
+const modelsRes = await call('POST', '/_dsh-image-studio/models', { baseUrl: `${okBase}/v1`, apiKey: 'sk-x' })
+const modelsBody = JSON.parse(modelsRes.body)
+check('获取模型能拉清单', modelsRes.status === 200 && modelsBody.count === 4, `count=${modelsBody.count}`)
+check('生图模型排前面', modelsBody.models?.[0]?.imageish === true && modelsBody.models?.length === 4, modelsBody.models?.map(item => item.name).join(','))
+
+/* ---------------- baseUrl 不带 /v1 也要能用 ---------------- */
+check('baseUrl 不带 /v1 会补上', openaiRoots('https://host')[0] === 'https://host/v1', JSON.stringify(openaiRoots('https://host')))
+check('baseUrl 带 /v1 原样用', openaiRoots('https://host/v1/')[0] === 'https://host/v1', JSON.stringify(openaiRoots('https://host/v1/')))
+check('自定义前缀不重复拼', openaiRoots('https://host/openai/v1')[0] === 'https://host/openai/v1', JSON.stringify(openaiRoots('https://host/openai/v1')))
+check('不带 /v1 时保留原样兜底', openaiRoots('https://host')[1] === 'https://host', JSON.stringify(openaiRoots('https://host')))
+
+const retried = await call('POST', '/_dsh-image-studio/models', { baseUrl: brokenBase, apiKey: 'sk-x' })
+const triedAfter = hits.slice()
+okRelay.close()
+v1BrokenRelay.close()
+check(
+  '不带 /v1 的 baseUrl 会自动回退重试',
+  retried.status === 200 && triedAfter[0] === '/v1/models' && triedAfter[1] === '/models',
+  triedAfter.join(' → '),
+)
+check('真实 HTTP 直连不走代理', originalFetch === globalThis.fetch, 'fetch 没被替换')
+
+/* ---------------- 历史记录 ---------------- */
+const empty = await call('GET', '/_dsh-image-studio/history')
+check('GET /history 初始为空', empty.status === 200 && JSON.parse(empty.body).items.length === 0)
+
+const { appendHistory } = await import('../src/history.js')
+const record = await appendHistory({
+  prompt: '测试用柴犬',
+  provider: 'queqiao-gpt',
+  model: 'gpt-image-2.6-flare',
+  shape: '1024x1024 / quality=low',
+  seconds: 12.3,
+  files: [join(process.env.DSH_HOME, 'fake.png')],
+})
+const listed = await call('GET', '/_dsh-image-studio/history')
+check('历史写入后可读', listed.status === 200 && JSON.parse(listed.body).items[0]?.id === record.id)
+
+const deleted = await call('POST', '/_dsh-image-studio/history', { id: record.id })
+check('历史可删', deleted.status === 200 && JSON.parse(deleted.body).items.length === 0)
+
+const edited = await appendHistory({ prompt: '原来的提示词', files: [] })
+const editRes = await call('POST', '/_dsh-image-studio/history', { op: 'edit', id: edited.id, prompt: '改过的提示词' })
+const editBody = JSON.parse(editRes.body)
+check('历史可改提示词', editRes.status === 200 && editBody.items?.[0]?.prompt === '改过的提示词', String(editBody.items?.[0]?.prompt))
+
+// 回归：忘了带 op 的改提示词请求，绝不能被当成删记录
+const legacy = await appendHistory({ prompt: '老客户端写法', files: [] })
+const beforeLegacy = JSON.parse((await call('GET', '/_dsh-image-studio/history')).body).items.length
+const legacyEdit = await call('POST', '/_dsh-image-studio/history', { id: legacy.id, prompt: '只给 id + prompt' })
+const legacyBody = JSON.parse(legacyEdit.body)
+check(
+  '不带 op 的改提示词不会删记录',
+  legacyEdit.status === 200
+    && legacyBody.items?.length === beforeLegacy
+    && legacyBody.items?.find(item => item.id === legacy.id)?.prompt === '只给 id + prompt',
+  `改前=${beforeLegacy} 改后=${legacyBody.items?.length}`,
+)
+await call('POST', '/_dsh-image-studio/history', { op: 'clear' })
+
+const { writeFile } = await import('node:fs/promises')
+const doomed = join(process.env.DSH_HOME, 'doomed.png')
+await writeFile(doomed, 'x')
+const withFile = await appendHistory({ prompt: '要连图一起删', files: [doomed] })
+const purge = await call('POST', '/_dsh-image-studio/history', { id: withFile.id, withFile: true })
+const purgeBody = JSON.parse(purge.body)
+const { existsSync } = await import('node:fs')
+check('删记录+图会删文件', purge.status === 200 && purgeBody.removedFiles === 1 && !existsSync(doomed), `removedFiles=${purgeBody.removedFiles}`)
+
+await call('POST', '/_dsh-image-studio/history', { op: 'clear' })
+
+await appendHistory({ prompt: 'a', files: [] })
+await appendHistory({ prompt: 'b', files: [] })
+const cleared = await call('POST', '/_dsh-image-studio/history', { op: 'clear' })
+check('历史可清空', cleared.status === 200 && JSON.parse(cleared.body).cleared === 2)
+
+/* ---------------- 自定义尺寸校验 ---------------- */
+const { listModels: _unused } = await import('../src/providers.js')
+const gen = registered.get('image_generate')
+let badSize = ''
+try {
+  await gen.execute({ prompt: 'x', size: '不是尺寸' }, { signal: AbortSignal.timeout(1000) })
+} catch (error) {
+  badSize = String(error?.message ?? error)
+}
+check('非法尺寸被拦下', badSize.includes('尺寸格式不对'), badSize.slice(0, 40))
+
+/* ---------------- 默认模型写成一串时，出图取第一个 ---------------- */
+const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=='
+const seen = []
+const genRelay = createServer((req, res) => {
+  let raw = ''
+  req.on('data', chunk => { raw += chunk })
+  req.on('end', () => {
+    seen.push({ url: req.url, body: raw })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ data: [{ b64_json: PNG_1PX }] }))
+  })
+})
+await new Promise(done => genRelay.listen(0, '127.0.0.1', done))
+const genBase = `http://127.0.0.1:${genRelay.address().port}`
+
+// 把线路配成「默认模型是逗号串」，baseUrl 指向本地假中转站
+const tuned = await call('POST', '/_dsh-image-studio/config', {
+  provider: 'queqiao-gpt',
+  baseUrl: genBase,
+  apiKey: 'sk-local-test',
+  defaultModel: 'gpt-image-2, gpt-image-2.6-flare',
+  // 出图落盘也放临时家里，别往用户工作区的 images/ 里丢测试图
+  outputDir: join(process.env.DSH_HOME, 'out'),
+})
+check('可以保存多模型默认串', tuned.status === 200, String(tuned.status))
+
+const generated = await call('POST', '/_dsh-image-studio/generate', {
+  provider: 'queqiao-gpt',
+  prompt: '本地假中转站出图',
+  size: '1024x1024',
+  quality: 'low',
+})
+const sendModel = (() => {
+  const entry = seen.find(item => item.url.includes('/images/generations'))
+  if (!entry) return ''
+  try {
+    return JSON.parse(entry.body).model ?? ''
+  } catch {
+    return ''
+  }
+})()
+check('多模型默认串只发第一个模型', sendModel === 'gpt-image-2', `实际发送 model=${sendModel || '(空)'}`)
+check('出图请求真的打到 generation 接口', Boolean(seen.find(item => item.url.includes('/images/generations'))), seen.map(item => item.url).join(','))
+check('出图成功并落盘', generated.status === 200 && JSON.parse(generated.body).ok === true, String(generated.status))
+genRelay.close()
+
+console.log(routes.size === 1 && registered.size === 2 ? 'ALL GOOD' : 'CHECK MANUALLY')

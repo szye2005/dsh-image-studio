@@ -1,0 +1,9 @@
+node_modules/
+out/
+*.log
+.DS_Store
+npm-debug.log*
+
+# 自检脚本可能写出的临时目录
+.tmp/
+smoke-home/

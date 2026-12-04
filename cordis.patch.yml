@@ -1,0 +1,43 @@
+#
+# dsh-image-studio —— GPT-image / Gemini Nano Banana 生图插件。
+#
+# 这一行只是「出厂默认」。运行期要换中转站、换 key、换默认模型，
+# 不用改这里，直接让 agent 调 image_config（action: set）即可：
+# 改动写进 $DSH_HOME/image-studio/settings.json，立刻生效并跨重启保留。
+#
+# 想改默认值也可以直接改下面的 config，改完重启 DSH。
+# （注意：key 不用写在这里——image_config 会把它存在 $DSH_HOME/image-studio/settings.json）
+- insert:
+    - id: image-studio
+      name: dsh-image-studio
+      config:
+        defaultProvider: queqiao-gpt
+        outputDir: ''
+        providers:
+          - id: queqiao-gpt
+            label: 鹊桥 GPT 生图（官 key 直连，按 token 计费）
+            kind: openai-images
+            baseUrl: https://queqiaoapi.com/v1
+            apiKeyEnv: QUEQIAO_KEY
+            apiKey: ''
+            defaultModel: gpt-image-2.6-flare
+            defaultSize: 1024x1024
+            defaultQuality: medium
+          - id: queqiao-gpt-cheap
+            label: 鹊桥 GPT 生图（按次计费，模型名带 -th）
+            kind: openai-images
+            baseUrl: https://queqiaoapi.com/v1
+            apiKeyEnv: QUEQIAO_KEY
+            apiKey: ''
+            defaultModel: gpt-image-2.6-flare-th
+            defaultSize: 1024x1024
+            defaultQuality: high
+          - id: queqiao-gemini
+            label: 鹊桥 Gemini 生图（Nano Banana）
+            kind: gemini-image
+            mode: native
+            baseUrl: https://queqiaoapi.com/v1
+            apiKeyEnv: QUEQIAO_KEY
+            apiKey: ''
+            defaultModel: gemini-3-pro-image
+            defaultImageSize: 2K

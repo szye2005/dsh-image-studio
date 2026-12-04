@@ -1,0 +1,61 @@
+{
+  "name": "dsh-image-studio",
+  "version": "1.1.0",
+  "description": "GPT-image / Gemini Nano Banana 生图与改图工具：在 DSH 里直接画图，随时切换中转站、线路与模型",
+  "type": "module",
+  "main": "src/index.js",
+  "icon": "assets/icon.svg",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./client.js",
+    "./icon": "./assets/icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "client.js",
+    "assets",
+    "locale",
+    "cordis.patch.yml",
+    "docs",
+    "README.md"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "image",
+    "gpt-image",
+    "nano-banana",
+    "gemini"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/szye2005/dsh-image-studio.git"
+  },
+  "homepage": "https://github.com/szye2005/dsh-image-studio#readme",
+  "bugs": {
+    "url": "https://github.com/szye2005/dsh-image-studio/issues"
+  },
+  "scripts": {
+    "check": "node --check src/index.js && node --check src/providers.js && node --check src/transport.js && node --check src/settings.js && node --check src/history.js && node --check client.js",
+    "test": "node tools/test-panel.mjs && node tools/test-client.mjs && node tools/test-manifest.mjs"
+  },
+  "license": "MIT"
+}
