@@ -2,6 +2,8 @@
 
 在 DeepSeek Harness 里直接画图：**GPT-image 系列**（`/images/generations` + `/images/edits`）和 **Gemini Nano Banana**（`generateContent`）两套协议装进同一个插件，换中转站、换 key、换默认模型都在对话里改，改完立即生效。
 
+> 文档以中文为主。English readers: see [`docs/USAGE.md`](docs/USAGE.md) (usage) and [`docs/DETAIL.md`](docs/DETAIL.md) (internals).
+
 - 文生图：一句话直接出图。
 - 改图：给参考图就走 edits 接口，保脸、保构图、换衣服换背景。
 - 尺寸随便写：`size` 填 `宽x高` 就行（`1024x1024`、`1280x720`、`2048x1152`…），不限于预置档。
@@ -14,17 +16,25 @@
 
 ## 一、安装
 
-插件在 `plugins/dsh-image-studio/`，装进 profile 三步（已经装好的机器可以跳过）：
+先把它放到本机某个目录（后面叫 `<插件目录>`），例如：
 
 ```powershell
-# 1) 把包挂进 profile 的 node_modules
-cmd /c mklink /J "C:\Users\<你>\.dsh\profiles\desktop\node_modules\dsh-image-studio" "D:\...\default-workspace\plugins\dsh-image-studio"
+git clone https://github.com/szye2005/dsh-image-studio.git D:\plugins\dsh-image-studio
+```
+
+然后装进 profile 三步（已经装好的机器可以跳过）：
+
+```powershell
+# 1) 把包挂进 profile 的 node_modules（junction，不用装依赖，也不用改 DSH 本体）
+cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-image-studio" "D:\plugins\dsh-image-studio"
 
 # 2) profile 的 package.json 里登记依赖（这一条决定「安装来源」能不能显示、能不能一键卸载）
-#    dependencies: { "dsh-image-studio": "link:D:\\...\\default-workspace\\plugins\\dsh-image-studio" }
+#    dependencies: { "dsh-image-studio": "link:D:\\plugins\\dsh-image-studio" }
 
-# 3) dsh.profile.bundles 数组里加 "dsh-image-studio"
+# 3) 同一个 package.json 的 dsh.profile.bundles 数组里加 "dsh-image-studio"
 ```
+
+> profile 目录在 `%USERPROFILE%\.dsh\profiles\<profile 名>`，桌面版默认是 `desktop`。
 
 改完 **重启 DSH**（插件源码是启动时加载的，之后改代码也要重启）。重启后对话里会出现两个工具：`image_generate`、`image_config`。
 
