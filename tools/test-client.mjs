@@ -145,6 +145,21 @@ if (internals) {
   internals.pushSeed({ prompt: '种子提示词', size: '1280x720' })
   check('pushSeed 把参数推进出图页', internals.store.seed?.prompt === '种子提示词' && internals.store.tab === 'generate')
 
+  // 回归：关面板必须把「拿这张改图」的种子作废，并通知出图页把提示词/张数/参考图清回默认值，
+  // 否则重开面板时 GeneratePane 重新挂载会把旧参数再灌一遍。
+  const seqBefore = internals.store.resetSeq
+  internals.setOpen(true)
+  internals.setOpen(false)
+  check('关面板后种子清空', internals.store.seed === null, String(internals.store.seed))
+  check('关面板递增 resetSeq', internals.store.resetSeq === seqBefore + 1, `${seqBefore} → ${internals.store.resetSeq}`)
+  check('关面板把当前 seedSeq 记为已应用', internals.store.appliedSeed === internals.store.seedSeq)
+  check('种子只应用一次（重新挂载不重灌）', source.includes('store.appliedSeed === store.seedSeq'))
+  check(
+    '关面板会清空提示词/张数/参考图',
+    source.includes('const resetSeq = useStoreValue') && source.includes('setCount(1)') && source.includes("setRefs('')"),
+  )
+  internals.setOpen(false)
+
   /* ---------------- 模型跟线路默认模型联动 ---------------- */
   check(
     'splitModels 认中英文逗号/分号/竖线',
@@ -200,9 +215,9 @@ if (internals) {
 
   let manualButton = null
   walk(internals.GeneratePane({ config: multiConfig, onConfigChange: () => {} }), node => {
-    if (node.type === 'button' && node.props?.className === 'is-link') manualButton = node
+    if (node.type === 'button' && String(node.props?.className ?? '').includes('is-link')) manualButton = node
   })
-  check('有「手动输入」切换按钮', typeof manualButton?.props?.onClick === 'function', String(manualButton?.props?.children?.[0]))
+  check('「手动输入」切换按钮已移除', manualButton === null, String(manualButton?.props?.children?.[0]))
 
   const singleFound = []
   walk(internals.GeneratePane({ config: fakeConfig, onConfigChange: () => {} }), node => {
@@ -236,6 +251,26 @@ if (internals) {
   /* ---------------- 点图放大 + 直出高清 ---------------- */
   check('历史页缩略图是点开放大（不再新开标签）', source.includes('is-thumb-click') && source.includes('setPreview('))
   check('带放大浮层', source.includes('is-lightbox') && source.includes('is-lightbox-img'))
+  check(
+    '放大后能在同一组图里左右切换',
+    source.includes('stepPreview') && source.includes('下一张 ›') && source.includes('preview.paths'),
+  )
+  check('预览里 Esc 只关预览不关面板', source.includes("addEventListener('keydown', onKey, true)"))
+  check('预览里有「局部修改」入口', source.includes("'局部修改'") && source.includes('setEditor({'))
+  check(
+    '局部修改编辑器能画框、带提示词、能提交',
+    source.includes('is-edit-layer') && source.includes('按标记生成') && source.includes("api('/inpaint'"),
+  )
+  check('局部修改把屏幕坐标换算成原图像素', source.includes('natural.width / box.width'))
+  check('局部改的衍生图有「局部改」角标', source.includes("entry.kind === 'inpaint' ? '局部改'"))
+  render('局部修改编辑器', internals.InpaintEditor, {
+    path: 'D:\\pics\\a.png',
+    originId: 'rec-1',
+    prompt: '',
+    config: fakeConfig,
+    onClose: () => {},
+    onDone: async () => {},
+  })
 
   check('高清尺寸翻倍：1024x1024 → 2048x2048', internals.bumpSize('1024x1024') === '2048x2048', String(internals.bumpSize('1024x1024')))
   check('高清尺寸认全角乘号', internals.bumpSize('1024×1536') === '2048x3072', String(internals.bumpSize('1024×1536')))
@@ -273,4 +308,67 @@ if (internals) {
     if (node.type === 'input' && node.props?.placeholder === '例如 gpt-image-2.6-sunburst') freeInput = node
   })
   check('线路没默认模型时退回自由输入', Boolean(freeInput))
+
+  /* ---------------- 「出高清版」拿原图当参考图 ---------------- */
+  const recordWithFile = {
+    id: 'rec-1',
+    prompt: '柴犬',
+    provider: 'queqiao-gpt',
+    model: 'gpt-image-2.6-flare',
+    files: ['D:\\pics\\a.png'],
+    params: { size: '1024x1024', quality: 'low' },
+  }
+  const highWithRef = internals.highSpec(recordWithFile, fakeConfig.providers)
+  check(
+    '高清版把原图当参考图',
+    JSON.stringify(highWithRef.referenceImages) === JSON.stringify(['D:\\pics\\a.png']),
+    JSON.stringify(highWithRef.referenceImages),
+  )
+  check(
+    '高清版带衍生关系（挂回原记录，不新建记录）',
+    highWithRef.originId === 'rec-1' && highWithRef.afterId === undefined && highWithRef.variant === 'high',
+    `${highWithRef.originId} / ${highWithRef.afterId} / ${highWithRef.variant}`,
+  )
+  check(
+    '高清版提示词补了「保持构图」说明',
+    highWithRef.prompt.startsWith('柴犬') && highWithRef.prompt.includes('保持不变'),
+    highWithRef.prompt.slice(0, 60),
+  )
+  const highTh = internals.highSpec(
+    { ...recordWithFile, id: 'rec-2', provider: 'queqiao-gpt', model: 'gpt-image-2.6-flare-th' },
+    fakeConfig.providers,
+  )
+  check('按次计费的 -th 线路不塞参考图（它没有 edits）', highTh.referenceImages === undefined, JSON.stringify(highTh.referenceImages))
+
+  const highGeminiRef = internals.highSpec(
+    { ...recordWithFile, id: 'rec-3', provider: 'queqiao-gemini', model: 'gemini-3-pro-image', params: { aspectRatio: '3:4' } },
+    fakeConfig.providers,
+  )
+  check(
+    'Gemini 高清版也是参考图 + 4K',
+    JSON.stringify(highGeminiRef.referenceImages) === JSON.stringify(['D:\\pics\\a.png']) && highGeminiRef.imageSize === '4K',
+    JSON.stringify({ refs: highGeminiRef.referenceImages, imageSize: highGeminiRef.imageSize }),
+  )
+  check('历史页按钮改成「出高清版（参考这张）」', source.includes('出高清版（参考这张）'))
+  check(
+    '高清版并排画在原图右边（同一张卡片里的衍生图）',
+    source.includes('item.derivatives') && source.includes('is-thumb-tag') && source.includes('is-thumb-wrap'),
+  )
+
+  // 中转站不认 size 时，记录里的「请求尺寸」比真图大：翻倍要从真图翻，别从空头尺寸翻
+  const highFromActual = internals.highSpec(
+    { ...recordWithFile, id: 'rec-4', params: { size: '4096x4096', actualSize: '1024x1536' } },
+    fakeConfig.providers,
+  )
+  check(
+    '高清版从真实像素翻倍（不是从请求尺寸）',
+    highFromActual.size === '2048x3072',
+    String(highFromActual.size),
+  )
+  check('高清版会要求宿主先扫 2K/4K 模型', highWithRef.autoHighres === true)
+  const highFromLandscape = internals.highSpec(
+    { ...recordWithFile, id: 'rec-5', params: { size: '1536x1024', actualSize: '1536x1024' } },
+    fakeConfig.providers,
+  )
+  check('自动换 Gemini 线路时带上推断比例', highFromLandscape.aspectRatio === '3:2', String(highFromLandscape.aspectRatio))
 }

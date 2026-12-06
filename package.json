@@ -54,8 +54,8 @@
     "url": "https://github.com/szye2005/dsh-image-studio/issues"
   },
   "scripts": {
-    "check": "node --check src/index.js && node --check src/providers.js && node --check src/transport.js && node --check src/settings.js && node --check src/history.js && node --check client.js",
-    "test": "node tools/test-panel.mjs && node tools/test-client.mjs && node tools/test-manifest.mjs"
+    "check": "node --check src/index.js && node --check src/providers.js && node --check src/transport.js && node --check src/settings.js && node --check src/history.js && node --check src/image-size.js && node --check src/highres.js && node --check src/mask.js && node --check src/png.js && node --check client.js",
+    "test": "node tools/test-panel.mjs && node tools/test-client.mjs && node tools/test-manifest.mjs && node tools/test-image-size.mjs && node tools/test-highres.mjs && node tools/test-mask.mjs"
   },
   "license": "MIT"
 }

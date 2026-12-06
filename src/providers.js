@@ -132,7 +132,7 @@ function collectOpenAIItems(json) {
  * @returns {Promise<{items: {base64?: string, url?: string}[], texts: string[]}>}
  */
 export async function generateOpenAI(provider, options, signal) {
-  const { apiKey, prompt, model, size, quality, n = 1, references = [], outputFormat } = options
+  const { apiKey, prompt, model, size, quality, n = 1, references = [], outputFormat, mask } = options
   const texts = []
   const roots = openaiRoots(provider.baseUrl)
   if (roots.length === 0) throw new ProviderError('这条线路没填 baseUrl')
@@ -153,6 +153,10 @@ export async function generateOpenAI(provider, options, signal) {
           type: mimeOf(reference),
           buffer: await readFile(reference),
         })
+      }
+      // 局部重绘：mask 必须和原图同尺寸，OpenAI 的语义是「透明处＝要改」
+      if (mask?.buffer) {
+        files.push({ field: 'mask', filename: mask.filename ?? 'mask.png', type: 'image/png', buffer: mask.buffer })
       }
       return buildMultipart(fields, files)
     }
@@ -220,7 +224,7 @@ function collectGeminiParts(json) {
  * 或 'chat'（/chat/completions）。
  */
 export async function generateGemini(provider, options, signal) {
-  const { apiKey, prompt, model, aspectRatio, imageSize, references = [] } = options
+  const { apiKey, prompt, model, aspectRatio, imageSize, references = [], mask } = options
   const mode = provider.mode === 'chat' ? 'chat' : 'native'
 
   if (mode === 'chat') {
@@ -230,6 +234,13 @@ export async function generateGemini(provider, options, signal) {
       content.push({
         type: 'image_url',
         image_url: { url: `data:${mimeOf(reference)};base64,${bytes.toString('base64')}` },
+      })
+    }
+    // 局部重绘：遮罩当第二张图传，提示词里说明白色是编辑区
+    if (mask?.buffer) {
+      content.push({
+        type: 'image_url',
+        image_url: { url: `data:image/png;base64,${mask.buffer.toString('base64')}` },
       })
     }
     const chatRoots = openaiRoots(provider.baseUrl)
@@ -246,6 +257,9 @@ export async function generateGemini(provider, options, signal) {
   for (const reference of references.slice(0, 16)) {
     const bytes = await readFile(reference)
     parts.push({ inlineData: { mimeType: mimeOf(reference), data: bytes.toString('base64') } })
+  }
+  if (mask?.buffer) {
+    parts.push({ inlineData: { mimeType: 'image/png', data: mask.buffer.toString('base64') } })
   }
   const imageConfig = {}
   if (aspectRatio) imageConfig.aspectRatio = aspectRatio

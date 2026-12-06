@@ -18,22 +18,55 @@ dsh-image-studio/
 └─ assets/icon.svg
 ```
 
-## 历史页：点图放大 + 直出高清（high）
+## 历史页：点图放大 + 出高清版（high，参考原图）
 
-两点都在客户端，宿主不用改（复用现成的 `POST /generate`）。
+**放大**：缩略图从 `<a target=_blank>` 改成 `<img className="is-thumb is-thumb-click" onClick>`。一条记录里的图用 `imagesOf(record)` 汇总（原图 + 各衍生图，按显示顺序），点任意一张都打开整组预览：`preview = { paths: [...], index, prompt }`，面板里叠一层 `.is-lightbox`（`position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.78)`），里面是 `.is-lightbox-img`（`max-width:94vw;max-height:82vh;object-fit:contain`）+ 底部 `.is-lightbox-bar`：多张时出现「‹ 上一张 / 下一张 ›」和 `2 / 3 · 路径` 计数，也支持 ← → 键切换（到头绕回去）；`Esc` 用捕获阶段的监听先关预览并 `stopPropagation()`，免得连带把整个面板关掉。点背景或「关闭」退出，点图片本身不关闭（`event.stopPropagation()`）。图源仍走 `/_dsh-image-studio/file?p=…`，所以权限还是那套白名单。
 
-**放大**：缩略图从 `<a target=_blank>` 改成 `<img className="is-thumb is-thumb-click" onClick>`，点开把 `preview = { src: fileUrl(path), path, prompt }` 塞进 state，面板里再叠一层 `.is-lightbox`（`position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.78)`），里面是 `.is-lightbox-img`（`max-width:94vw;max-height:82vh;object-fit:contain`）+ 底部 `.is-lightbox-bar` 显示完整路径和「关闭」。点背景任意处关闭，点按钮时 `event.stopPropagation()` 免得连带触发背景关闭。图源仍走 `/_dsh-image-studio/file?p=…`，所以权限还是那套白名单。
-
-**直出高清**：`highSpec(record, providers)` 从历史记录拼参数——
+**出高清版**：`highSpec(record, providers)` 从历史记录拼参数，并且**把这条记录的第一张图当参考图**（走 edits 接口，构图/人物不容易跑偏）。结果**不新增记录**，而是挂到原记录的 `derivatives` 上，面板在同一张卡片的 `.is-thumbs` 里把它排在原图右边并盖一个「高清版」角标（`.is-thumb-wrap` + `.is-thumb-tag`），原图和原记录都不动——
 
 | 线路类型 | 发出去的东西 |
 |---|---|
-| OpenAI / images | `{prompt, provider, model, n:1, quality:'high', size: bumpSize(记录尺寸)}` |
-| Gemini | `{prompt, provider, model, n:1, aspectRatio: 记录里的比例, imageSize:'4K'}`（Gemini 没有 quality 概念） |
+| OpenAI / images | `{prompt + 保持构图说明, provider, model, n:1, quality:'high', size: bumpSize(记录尺寸), referenceImages:[记录第一张图], originId, variant:'high'}` |
+| Gemini | `{prompt + 保持构图说明, provider, model, n:1, aspectRatio: 记录里的比例, imageSize:'4K', referenceImages:[…], originId, variant:'high'}` |
 
-`bumpSize(size)`：`1024x1024 → 2048x2048`，`1024×1536 → 2048x3072`（认全角乘号），任一边已经 ≥2048 就原样不动，放大值封顶 4096，`auto` 之类非标准值原样返回。点按钮期间按钮文案变「高清出图中…」，成功后 `toast` 显示新落盘路径并 `load()` 刷新列表（新记录排最前）。
+两处例外：模型名带 `-th`（按次计费，只有 generations 没有 edits）时不塞参考图；宿主返回「尺寸不接受」这类错误时，客户端去掉 `size` 再试一次，toast 里注明「已按默认尺寸出图」。
 
-自检：`tools/test-client.mjs` 断言 `bumpSize` 五组取值（翻倍 / 全角 / 已够大 / 封顶 / 非标准）、`highSpec` 对 OpenAI 线路给 `quality:'high'`+`2048x2048`+保留提示词线路模型、对 Gemini 线路给 `imageSize:'4K'` 且不塞 `quality`/`size`，并静态检查源码里存在 `is-thumb-click` / `is-lightbox`。
+`bumpSize(size)`：`1024x1024 → 2048x2048`，`1024×1536 → 2048x3072`（认全角乘号），任一边已经 ≥2048 就原样不动，放大值封顶 4096，`auto` 之类非标准值原样返回。点按钮期间按钮文案变「高清出图中…」，成功后 `toast` 显示新落盘路径并 `load()` 刷新列表（高清图已并排出现在原图右边）。
+
+宿主侧：`attachDerivative(originId, derivative)` 把结果写进原记录的 `derivatives` 数组（最多 6 张，`removeHistory` 会把它们一起带出来，所以「删记录+图」能连高清图一起删）；原记录找不到时返回 `undefined`，`performGeneration` 退回新建一条带 `originId`/`variant` 的普通记录，至少不丢这次出图。
+
+**自动挑 2K/4K 模型**：请求里带 `autoHighres: true` 时，`POST /generate` 先调 `autoPickHighRes()`（[src/highres.js](../src/highres.js)）扫一遍所有线路的 `/models`，按名字挑：
+
+| 名字特征 | 判定 | 分数 |
+|---|---|---|
+| 带 `2K` / `4K`（如 `gpt-image-2.5-sunburst-2K/4K`） | 明确的大图变体 | 110 |
+| Gemini / Nano Banana / Imagen | 原生 2K/4K | 120 |
+| Seedream / Flux / Qwen-Image 等 | 能接大尺寸 | 80 |
+
+细节：模型家族和线路协议对得上 +10、对不上 −10（不直接排除：有的中转站把 Gemini 挂在 OpenAI 兼容线路上也能调）；原记录那条线路 +5；默认线路 +3；同一批里跟原模型同名的 `-2K/4K` 变体 +8。选中的线路/模型会覆盖请求里的 `provider`/`model`；Gemini 线路自动补 `imageSize: '4K'`，比例从真实像素推（`ratioFromSize`，例如 1024x1536 → 2:3）。结果按线路缓存 10 分钟（失败短缓存 2 分钟），整个扫描最多等 8 秒（`HIGH_RES_SCAN_MS`），扫不到或超时就按原线路走。
+
+自动挑的模型是「按名字猜」的，可能在这条线路上根本调不通：`performGeneration` 失败时会退回原线路原模型重试一次，响应里 `picked.failed = true`，面板 toast 会写明「没调通，已退回原线路」。
+
+自检：`tools/test-client.mjs` 断言 `bumpSize` 五组取值（翻倍 / 全角 / 已够大 / 封顶 / 非标准）、`highSpec` 对 OpenAI 线路给 `quality:'high'`+`2048x2048`+保留提示词线路模型、对 Gemini 线路给 `imageSize:'4K'` 且不塞 `quality`/`size`，带图的记录会带 `referenceImages/afterId/originId/variant`，`-th` 线路不带参考图；并静态检查源码里存在 `is-thumb-click` / `is-lightbox` / 「出高清版（参考这张）」。
+
+## 局部修改（圈一块地方 + 提示词重绘）
+
+面板在历史页的大图预览里加「局部修改」：`InpaintEditor` 在原图上拖矩形（`onPointerDown/Move/Up`，坐标按 `naturalWidth / 显示宽度` 换算成**原图像素**，所以缩放不影响精度），每块配一句提示词，`POST /inpaint` 交给宿主。
+
+宿主 `performInpaint()` 的流水线（[src/index.js](../src/index.js)）：
+
+1. 读源图 → `imageDimensions()` 取真实尺寸；
+2. **透明底压白**（`flattenPng()`，[src/png.js](../src/png.js)）：源图是 RGBA 时先合成到白底再发——实测中转站收到透明通道会把背景压成纯黑；
+3. 每块区域单独建遮罩（[src/mask.js](../src/mask.js)）：OpenAI 线路用 `alpha`（透明＝要改，`/images/edits` 的 `mask` 字段），Gemini 线路用 `white`（黑底白块，作为第二张 inline image，提示词里说明白色是编辑区）；
+4. **逐块重绘**：上一块的结果作为下一块的参考图（`references`），所以 3 块 = 3 次改图请求，各自计费；提示词由 `composeInpaintPrompt()` 固定追加「只改遮罩内，其余保持一致」；
+5. 遮罩存 `$DSH_HOME/image-studio/masks/<tag>-<n>.png`，结果存出图目录；
+6. 结果通过 `attachDerivative(originId, { kind: 'inpaint', ... })` 挂回原记录，面板显示「局部改」角标，和「高清版」并排。
+
+接口：`POST /_dsh-image-studio/inpaint`，body `{ source, originId, provider, model, quality, regions:[{x,y,w,h,prompt}], maskMode? }`；上限 8 块（`regions.length > 8` 直接拒绝）。
+
+自检：`tools/test-mask.mjs` 覆盖 PNG 往返编解码、两种遮罩格式、多框合并、越界裁剪、透明压白；`tools/test-client.mjs` 断言编辑器存在、坐标换算写法、`/inpaint` 调用；行为脚本 `verify-image-studio-reset.mjs` 会真的拖一个框再断言提交的 body（`{x:100,y:80,w:400,h:400}`）。
+
+> 已知限制：中转站若**忽略 `mask`**，模型会整张重绘（构图可能漂移）；目前没有「裁剪-回贴」兜底。`gptzzz.ai` 实测 mask 生效（只改遮罩区、其余基本不变）；源图透明底压白后结果也不再是黑底。
 
 ## 历史记录的写接口（以及一个真实事故）
 
@@ -63,13 +96,12 @@ dsh-image-studio/
 
 - `splitModels(text)`（client.js 模块级）：按 `/[,，;；|]+/` 切，trim + 去重。中文逗号、分号、竖线都认——手写串也不会解析失败。
 - 出图页每次换线路（`useEffect` 依赖 `[current?.id, current?.defaultModel]`，所以在线路页改了默认模型串也会重新跟随）：
-  1. `setModel(splitModels(current.defaultModel)[0] ?? '')` —— 自动落到这条线路的第一个默认模型；
-  2. `setManualModel(列表为空)` —— 线路压根没默认模型时才直接给输入框。
-- 渲染规则：`modelOptions = splitModels(current.defaultModel)`；`modelValue = model || modelOptions[0]`；`showSelect = !manualModel && modelOptions.length > 0 && (model === '' || modelOptions.includes(model))`。`showSelect` 为真 → `<select>`（选项就是那几个模型）；否则 → `<input>`，用户可敲任意模型名。
-- 布局：标签单独一行，控件行是 `.is-inline`（`select/input` 撑满 + 右侧 `.is-link` 小按钮「手动输入 / 用下拉」），避免长标签把下拉挤成半截。
-- 历史页「复用参数」推回来的 `seed.model` 若不在该线路候选里，会自动切到手动输入模式，不会把用户的模型名吞掉。
+  1. `setModel(splitModels(current.defaultModel)[0] ?? '')` —— 自动落到这条线路的第一个默认模型。
+- 渲染规则：`modelOptions = splitModels(current.defaultModel)`；`selectOptions` = 线路候选，若当前 `model` 不在里面（比如历史「复用参数」带回来的线路外模型）就把它临时补成一个选项；`showSelect = selectOptions.length > 0`。有候选 → `<select>`；线路一个模型都没配 → `<input>` 自由输入。
+- 布局：标签单独一行，控件行就是一个撑满的 `select/input`。早期版本右侧还有个「手动输入 / 用下拉」的 `.is-link` 小按钮，已经去掉（下拉已能覆盖这种需求，按钮只会让控件行挤成半截）。
+- 历史页「复用参数」推回来的 `seed.model` 若不在该线路候选里，会作为临时选项出现在下拉里并保持选中，不会把用户的模型名吞掉。
 - 宿主端同一规则：`performGeneration` 里 `splitModels(params.model || provider.defaultModel)[0]` —— 用户在对话里不传 `model` 时，也只发线路默认模型的第一项，不会把逗号串整条发给中转站。
-- 自检：`tools/test-client.mjs` 里有 `splitModels` 中英文分隔符断言、多模型线路出 `<select>`、候选数与线路勾选数一致（2 个 / 3 个各测一次）、默认选中第一个、有「手动输入」按钮、单模型线路也走下拉、无默认模型时退回输入框、`store.models` 不存在（确认已不缓存中转站全量模型）；`tools/test-panel.mjs` 用本地假中转站断言「多模型默认串只发第一个模型」。
+- 自检：`tools/test-client.mjs` 里有 `splitModels` 中英文分隔符断言、多模型线路出 `<select>`、候选数与线路勾选数一致（2 个 / 3 个各测一次）、默认选中第一个、「手动输入」按钮已移除、单模型线路也走下拉、无默认模型时退回输入框、`store.models` 不存在（确认已不缓存中转站全量模型）；`tools/test-panel.mjs` 用本地假中转站断言「多模型默认串只发第一个模型」。
 
 ## 传输层为什么不用 fetch（`src/transport.js`）
 
@@ -190,6 +222,7 @@ $env:QUEQIAO_KEY='sk-...'
 - 前缀路由 `/_dsh-image-studio`，handler 是原生 `(req, res)`，最后 `return` 一个 promise，宿主可以等响应写完。
 - 只服务 loopback：`req.socket.remoteAddress` 不是 `127.0.0.1` / `::1` / `::ffff:127.0.0.1` 一律 403。
 - `GET /config` 返回 `publicState()`：key 只给 `hasKey` 与 `keyHint`（掩码），明文永不出门。
+- `POST /pick-dir` 借宿主的目录选择器挑出图目录：`ctx.get('directoryPicker', false).capability()`，`kind === 'native'` 时调 `pick(signal)` 拿到绝对路径（取消返回空串）。客户端断开时 `res.on('close')` 会 abort，系统对话框跟着关掉。非桌面版（`browse`）或没有这个服务时回 501 和一句人话，让用户手填——不假装选好了。
 - `GET /file?p=` 白名单三选一：本进程 `generated` 集合里的、`outputDir` 下的、工作区下的；其余 403。
 - 面板与工具共用 `performGeneration()` / `patchSettings()`，所以两边行为一致。
 

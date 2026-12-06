@@ -9,6 +9,8 @@ import { dirname, join } from 'node:path'
 import { stateHome } from './settings.js'
 
 const MAX_ITEMS = 300
+/** 一条记录最多挂几张衍生图（高清版反复出也不会无限长）。 */
+const MAX_DERIVATIVES = 6
 
 export function historyPath() {
   return join(stateHome(), 'history.json')
@@ -32,12 +34,36 @@ async function saveHistory(items) {
   return target
 }
 
-/** 追加一条记录（新的在最前），返回落盘后的整条记录。 */
-export async function appendHistory(entry) {
+/**
+ * 追加一条记录（默认新的在最前），返回落盘后的整条记录。
+ * 给 options.afterId 时插在那条后面——「拿这张图出高清版」的衍生记录要挨着原图，不要跑到列表顶上去。
+ */
+export async function appendHistory(entry, options = {}) {
   const items = await loadHistory()
   const record = { id: entry.id ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, ...entry }
-  const next = [record, ...items.filter(item => item.id !== record.id)].slice(0, MAX_ITEMS)
-  await saveHistory(next)
+  const rest = items.filter(item => item.id !== record.id)
+  const anchor = options?.afterId ? rest.findIndex(item => item.id === String(options.afterId)) : -1
+  const next = anchor >= 0
+    ? [...rest.slice(0, anchor + 1), record, ...rest.slice(anchor + 1)]
+    : [record, ...rest]
+  await saveHistory(next.slice(0, MAX_ITEMS))
+  return record
+}
+
+/**
+ * 给原记录挂一张衍生图（「出高清版」）：写进 record.derivatives，不新增记录，
+ * 面板会把衍生图并排画在原图右边。原记录本身（prompt / files / 参数）保持不动。
+ * 找不到原记录返回 undefined，调用方自己决定退回「新建一条记录」。
+ */
+export async function attachDerivative(originId, derivative) {
+  const items = await loadHistory()
+  const index = items.findIndex(item => item.id === String(originId))
+  if (index < 0) return undefined
+  const record = { ...items[index] }
+  const list = Array.isArray(record.derivatives) ? record.derivatives : []
+  record.derivatives = [...list, { ...derivative }].slice(-MAX_DERIVATIVES)
+  items[index] = record
+  await saveHistory(items)
   return record
 }
 

@@ -16,9 +16,18 @@ window.__ModuleLoader__.load({
     const CSS_ID = 'dsh-image-studio-style'
 
     /* ---------------- 开关状态（两个槽位共享） ---------------- */
-    const store = { open: false, tab: 'generate', seed: null, seedSeq: 0, listeners: new Set() }
+    // appliedSeed：同一次 pushSeed 只应用一次；resetSeq：关面板时通知出图页把表单清回默认值。
+    const store = { open: false, tab: 'generate', seed: null, seedSeq: 0, appliedSeed: 0, resetSeq: 0, listeners: new Set() }
     function setOpen(open) {
+      const wasOpen = store.open
       store.open = open
+      // 关面板＝丢掉这次会话的临时参数：种子作废，出图页的提示词 / 张数 / 参考图回到默认值，
+      // 免得下次打开还留着上一次「拿这张改图」的残留。
+      if (wasOpen && !open) {
+        store.seed = null
+        store.appliedSeed = store.seedSeq
+        store.resetSeq += 1
+      }
       for (const listener of store.listeners) listener()
     }
     function setTab(tab) {
@@ -81,7 +90,6 @@ window.__ModuleLoader__.load({
       const [prompt, setPrompt] = useState('')
       const [provider, setProvider] = useState('')
       const [model, setModel] = useState('')
-      const [manualModel, setManualModel] = useState(false)
       const [size, setSize] = useState('1024x1024')
       const [quality, setQuality] = useState('low')
       const [ratio, setRatio] = useState('1:1')
@@ -96,10 +104,15 @@ window.__ModuleLoader__.load({
       const current = providers.find(item => item.id === provider) ?? providers[0]
       const isGemini = current?.kind === 'gemini-image'
 
-      // 出图页的模型候选 = 这条线路「默认模型」里勾的那几个，不去读中转站全量清单
+      // 出图页的模型候选 = 这条线路「默认模型」里勾的那几个，不去读中转站全量清单。
+      // 线路配了模型就一直用下拉；从历史带进来的模型不在清单里时，临时把它补成一个选项，
+      // 免得出现一个既不能选、又不知道从哪来的值。线路一个模型都没配才退回自由输入。
       const modelOptions = splitModels(current?.defaultModel)
+      const selectOptions = modelOptions.length === 0 || model === '' || modelOptions.includes(model)
+        ? modelOptions
+        : [...modelOptions, model]
       const modelValue = model || modelOptions[0] || ''
-      const showSelect = !manualModel && modelOptions.length > 0 && (model === '' || modelOptions.includes(model))
+      const showSelect = selectOptions.length > 0
 
       useEffect(() => {
         if (!provider && providers.length > 0) setProvider(config?.defaultProvider || providers[0].id)
@@ -110,31 +123,40 @@ window.__ModuleLoader__.load({
         if (!current) return
         const list = splitModels(current.defaultModel)
         setModel(list[0] ?? '')
-        setManualModel(list.length === 0)
         if (current.defaultSize) setSize(current.defaultSize)
         if (current.defaultQuality) setQuality(current.defaultQuality)
         if (current.defaultImageSize) setImageSize(current.defaultImageSize)
       }, [current?.id, current?.defaultModel])
 
-      // 历史页点了「复用参数 / 拿这张改图」，参数会推到这里
+      // 历史页点了「复用参数 / 拿这张改图」，参数会推到这里（同一次 pushSeed 只灌一次）
       const seedSeq = useStoreValue(() => store.seedSeq)
       useEffect(() => {
         const seed = store.seed
         if (!seed) return
+        if (store.appliedSeed === store.seedSeq) return
+        store.appliedSeed = store.seedSeq
         if (typeof seed.prompt === 'string') setPrompt(seed.prompt)
         if (seed.provider) setProvider(seed.provider)
-        if (seed.model) {
-          const target = providers.find(item => item.id === (seed.provider || current?.id))
-          const known = splitModels(target?.defaultModel)
-          setModel(seed.model)
-          setManualModel(!known.includes(seed.model))
-        }
+        if (seed.model) setModel(seed.model)
         if (seed.size) setSize(seed.size)
         if (seed.quality) setQuality(seed.quality)
         if (seed.aspectRatio) setRatio(seed.aspectRatio)
         if (seed.imageSize) setImageSize(seed.imageSize)
         if (typeof seed.refs === 'string') setRefs(seed.refs)
       }, [seedSeq])
+
+      // 关面板时把出图页的表单清回默认值：提示词、张数、参考图（以及这次的结果和报错）
+      const resetSeq = useStoreValue(() => store.resetSeq)
+      const resetSeen = useRef(store.resetSeq)
+      useEffect(() => {
+        if (resetSeq === resetSeen.current) return
+        resetSeen.current = resetSeq
+        setPrompt('')
+        setCount(1)
+        setRefs('')
+        setError('')
+        setResults([])
+      }, [resetSeq])
 
       const submit = useCallback(async () => {
         if (!prompt.trim() || busy) return
@@ -187,27 +209,18 @@ window.__ModuleLoader__.load({
             ),
             h('div', { className: 'is-field is-grow' },
               h('label', { className: 'is-label' }, '模型（跟线路的默认模型联动）'),
-              h('div', { className: 'is-inline' },
-                showSelect
-                  ? h('select', {
-                    className: 'is-input',
-                    value: modelValue,
-                    onChange: event => setModel(event.target.value),
-                  }, modelOptions.map(name => h('option', { key: name, value: name }, name)))
-                  : h('input', {
-                    className: 'is-input',
-                    value: model,
-                    placeholder: '例如 gpt-image-2.6-sunburst',
-                    onChange: event => setModel(event.target.value),
-                  }),
-                modelOptions.length > 0
-                  ? h('button', {
-                    className: 'is-link',
-                    title: '下拉里只有线路勾过的模型；想敲别的就切手动',
-                    onClick: () => setManualModel(value => !value),
-                  }, manualModel ? '用下拉' : '手动输入')
-                  : null,
-              ),
+              showSelect
+                ? h('select', {
+                  className: 'is-input',
+                  value: modelValue,
+                  onChange: event => setModel(event.target.value),
+                }, selectOptions.map(name => h('option', { key: name, value: name }, name)))
+                : h('input', {
+                  className: 'is-input',
+                  value: model,
+                  placeholder: '例如 gpt-image-2.6-sunburst',
+                  onChange: event => setModel(event.target.value),
+                }),
             ),
           ),
           isGemini
@@ -303,8 +316,10 @@ window.__ModuleLoader__.load({
 
     /* ---------------- 历史页 ---------------- */
     /**
-     * 「直出高清」用的参数：提示词/线路/模型照抄历史记录，质量抬到 high，
+     * 「出高清版」用的参数：提示词/线路/模型照抄历史记录，质量抬到 high，
      * 尺寸不够大就翻一倍（封顶 4096），Gemini 线路换成 4K 档。
+     * 有原图就把原图当参考图（走 edits 接口，构图和人物不容易跑偏），
+     * 并带上 originId/variant：结果是挂在这条记录上的衍生图，并排画在原图右边，不新增记录。
      */
     function highSpec(record, providers) {
       const params = record?.params ?? {}
@@ -314,15 +329,48 @@ window.__ModuleLoader__.load({
         provider: record?.provider,
         model: record?.model,
         n: 1,
+        originId: record?.id,
+        variant: 'high',
+        // 先让宿主扫一遍线路里的模型：有 2K/4K 能力的就换过去，扫不到才用上面这条线路
+        autoHighres: true,
+      }
+      // 自动换到 Gemini 线路时要用比例；原记录没存比例就从真实像素推一个
+      const ratio = params.aspectRatio || ratioFromSize(params.actualSize || params.size) || provider?.defaultRatio || ''
+      if (ratio) body.aspectRatio = ratio
+      // 按次计费的 -th 模型只有 generations、没有 edits，这种线路不塞参考图
+      const reference = (record?.files ?? [])[0]
+      if (reference && !/[-_]th$/i.test(String(record?.model ?? ''))) {
+        body.referenceImages = [reference]
+        body.prompt = `${body.prompt}\n\n（在这张参考图的基础上出高清版：构图、人物、文字都保持不变，只提升清晰度与细节。）`
       }
       if (provider?.kind === 'gemini-image') {
-        body.aspectRatio = params.aspectRatio ?? provider.defaultRatio ?? '1:1'
         body.imageSize = '4K'
         return body
       }
       body.quality = 'high'
-      body.size = bumpSize(params.size ?? provider?.defaultSize ?? '1024x1024')
+      // 从「上一张的真实像素」往上翻，而不是从当初请求的尺寸翻——
+      // 有些中转站不认 size，记录里的请求值比真图大，从它翻只会一直要个空头尺寸。
+      body.size = bumpSize(params.actualSize || params.size || provider?.defaultSize || '1024x1024')
       return body
+    }
+
+    /** 从 "1024x1536" 推最接近的比例，用来喂 Gemini 线路。 */
+    function ratioFromSize(size) {
+      const hit = /^(\d{2,5})x(\d{2,5})$/i.exec(String(size ?? '').trim().replace(/×/g, 'x'))
+      if (!hit) return ''
+      const width = Number(hit[1])
+      const height = Number(hit[2])
+      if (!width || !height) return ''
+      const value = width / height
+      let best = ''
+      let diff = Infinity
+      for (const ratio of RATIOS) {
+        const [w, h] = String(ratio).split(':').map(Number)
+        if (!w || !h) continue
+        const gap = Math.abs(w / h - value)
+        if (gap < diff) { diff = gap; best = ratio }
+      }
+      return best
     }
 
     /** 1024x1024 → 2048x2048；已经够大（任一边 ≥2048）就原样。 */
@@ -337,6 +385,17 @@ window.__ModuleLoader__.load({
       return `${cap(width)}x${cap(height)}`
     }
 
+    /** 一条记录里所有能看的图：原图在前，衍生图（高清版）排后面，预览时按这个顺序左右切换。 */
+    function imagesOf(item) {
+      const list = (item?.files ?? []).map(path => ({ path, kind: 'origin' }))
+      for (const derivative of item?.derivatives ?? []) {
+        for (const path of derivative?.files ?? []) {
+          list.push({ path, kind: derivative?.kind === 'high' ? 'high' : 'derived' })
+        }
+      }
+      return list
+    }
+
     function HistoryPane({ onReuse, config }) {
       const [items, setItems] = useState([])
       const [file, setFile] = useState('')
@@ -345,6 +404,7 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = useState('')
       const [draft, setDraft] = useState('')
       const [preview, setPreview] = useState(null)
+      const [editor, setEditor] = useState(null)
       const [toast, setToast] = useState('')
 
       const load = useCallback(async () => {
@@ -360,18 +420,69 @@ window.__ModuleLoader__.load({
 
       useEffect(() => { load() }, [load])
 
-      /** 拿历史记录再画一张高清：质量 high + 尺寸翻倍，成功后刷新列表。 */
+      /** 预览里左右换图（到头绕回去）。 */
+      const stepPreview = useCallback(delta => {
+        setPreview(current => {
+          if (!current || current.paths.length < 2) return current
+          const total = current.paths.length
+          return { ...current, index: (current.index + delta + total) % total }
+        })
+      }, [])
+
+      // 放大预览里：← → 切同一条记录的其它图，Esc 只关预览（别把整个面板一起关了）。
+      // 用捕获阶段拦下来，面板那层的 Esc 监听就收不到了。
+      useEffect(() => {
+        if (!preview) return
+        const onKey = event => {
+          if (event.key === 'Escape') {
+            event.stopPropagation()
+            setPreview(null)
+            return
+          }
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          event.stopPropagation()
+          stepPreview(event.key === 'ArrowLeft' ? -1 : 1)
+        }
+        window.addEventListener('keydown', onKey, true)
+        return () => window.removeEventListener('keydown', onKey, true)
+      }, [preview, stepPreview])
+
+      /**
+       * 拿这张历史图当参考图，出一张高清版：结果挂在同一条记录上，
+       * 在原图右边并排显示（不新增记录，也不覆盖原图）。
+       */
       const upscale = async item => {
         if (busy) return
-        setBusy(`high:${item.id}`)
+        const spec = highSpec(item, config?.providers)
+        const run = body => api('/generate', { method: 'POST', body: JSON.stringify(body) })
+        setBusy(`high-scan:${item.id}`)
         setError('')
         setToast('')
         try {
-          const data = await api('/generate', {
-            method: 'POST',
-            body: JSON.stringify(highSpec(item, config?.providers)),
-          })
-          setToast(`已出高清图：${(data.files ?? []).join('  ') || '（没有文件路径）'}`)
+          let data
+          let fallback = false
+          setBusy(`high:${item.id}`)
+          try {
+            data = await run(spec)
+          } catch (problem) {
+            // 有些中转站的 edits 接口不认放大尺寸（只给 1024/1536）：去掉 size 再试一次，
+            // 至少先把「参考原图 + high」这张拿到手，别整个操作失败。
+            const message = String(problem?.message ?? problem)
+            if (!spec.referenceImages || !spec.size || !/size|尺寸|parameter|invalid/i.test(message)) throw problem
+            const retry = { ...spec }
+            delete retry.size
+            data = await run(retry)
+            fallback = true
+          }
+          const used = (spec.referenceImages ?? [])[0]
+          const origin = used ? `（参考原图 ${used}）` : '（这条线路不支持参考图，按提示词重画）'
+          const note = fallback ? '中转站不接受放大尺寸，已按默认尺寸出图；' : ''
+          const picked = data.picked
+            ? data.picked.failed
+              ? `，自动挑的 ${data.picked.provider}/${data.picked.model} 没调通，已退回原线路`
+              : `，自动选用 ${data.picked.provider}/${data.picked.model}`
+            : '，没扫到 2K/4K 模型，仍用原线路'
+          setToast(`${note}已出高清版${origin}${picked}，就放在这张图右边：${(data.files ?? []).join('  ') || '（没有文件路径）'}${data.shape ? `。实际 ${data.shape}` : ''}`)
           await load()
         } catch (problem) {
           setError(String(problem.message ?? problem))
@@ -407,9 +518,13 @@ window.__ModuleLoader__.load({
         ),
         items.length === 0
           ? h('div', { className: 'is-empty' }, '还没有生成记录。去「出图」画一张，回来这里改、复用、删。')
-          : items.map(item => h('div', { key: item.id, className: 'is-card' },
+          : items.map(item => {
+            const gallery = imagesOf(item)
+            return h('div', { key: item.id, className: 'is-card' },
             h('div', { className: 'is-card-head' },
-              h('span', null, `${item.model ?? '?'} · ${item.shape ?? ''} · ${item.seconds ?? '?'}s · ${item.source === 'panel' ? '面板' : '对话'}`),
+              h('span', null,
+                item.originId ? h('span', { className: 'is-badge is-badge-ghost' }, '衍生') : null,
+                `${item.model ?? '?'} · ${item.shape ?? ''} · ${item.seconds ?? '?'}s · ${item.source === 'panel' ? '面板' : '对话'}`),
               h('span', { className: 'is-dim' }, item.at ? new Date(item.at).toLocaleString() : ''),
             ),
             editing === item.id
@@ -434,14 +549,28 @@ window.__ModuleLoader__.load({
               )
               : h('div', { className: 'is-prompt' }, item.prompt || '(空提示词)'),
             h('div', { className: 'is-thumbs' },
-              (item.files ?? []).map(path => h('img', {
-                key: path,
-                className: 'is-thumb is-thumb-click',
-                src: fileUrl(path),
-                alt: item.prompt,
-                title: `${path}\n点一下放大看`,
-                onClick: () => setPreview({ src: fileUrl(path), path, prompt: item.prompt ?? '' }),
-              }))),
+              // 原图在前；「出高清版」出来的衍生图依次并排显示在右边，不另起一条记录。
+              // 点任意一张都会打开整组图的预览，可以左右切换。
+              gallery.map((entry, index) => h('div', {
+                key: entry.path,
+                className: 'is-thumb-wrap',
+              },
+                h('img', {
+                  className: 'is-thumb is-thumb-click',
+                  src: fileUrl(entry.path),
+                  alt: entry.kind === 'origin' ? item.prompt : entry.kind === 'high' ? '高清版' : '衍生图',
+                  title: `${entry.path}\n点一下放大看（同组 ${gallery.length} 张，可左右切换）`,
+                  onClick: () => setPreview({
+                    paths: gallery.map(row => row.path),
+                    index,
+                    prompt: item.prompt ?? '',
+                    recordId: item.id,
+                  }),
+                }),
+                entry.kind === 'origin'
+                  ? null
+                  : h('span', { className: 'is-thumb-tag' }, entry.kind === 'high' ? '高清版' : entry.kind === 'inpaint' ? '局部改' : '衍生'),
+              ))),
             h('div', { className: 'is-row is-actions' },
               h('button', {
                 className: 'is-btn',
@@ -454,9 +583,11 @@ window.__ModuleLoader__.load({
               h('button', {
                 className: 'is-btn is-primary',
                 disabled: Boolean(busy),
-                title: '用同一条提示词再画一张：质量抬到 high，尺寸不够大就翻倍',
+                title: '拿这张图当参考图，在旁边另出一张高清版（质量 high + 尺寸翻倍；原图和原记录都不动）',
                 onClick: () => upscale(item),
-              }, busy === `high:${item.id}` ? '高清出图中…' : '直出高清（high）'),
+              }, busy === `high-scan:${item.id}`
+                ? '找高清模型…'
+                : busy === `high:${item.id}` ? '高清出图中…' : '出高清版（参考这张）'),
               h('button', {
                 className: 'is-btn',
                 onClick: () => { setEditing(item.id); setDraft(item.prompt ?? '') },
@@ -474,19 +605,52 @@ window.__ModuleLoader__.load({
             ),
             h('div', { className: 'is-paths' },
               (item.files ?? []).map(path => h('code', { key: path, className: 'is-path' }, path)),
+              (item.derivatives ?? []).flatMap((derivative, index) => (derivative?.files ?? []).map(path => h(
+                'code',
+                { key: `d-${derivative?.at ?? index}-${path}`, className: 'is-path' },
+                `${derivative?.kind === 'high' ? '高清版' : derivative?.kind === 'inpaint' ? '局部改' : '衍生'}：${path}`,
+              ))),
             ),
-          )),
+            )
+          }),
         toast ? h('div', { className: 'is-ok' }, toast) : null,
-        // 点图放大：再盖一层，点背景或「关闭」都退回去
+        // 点图放大：同一条记录的几张图可以左右切换，点背景或「关闭」都退回去
         preview
           ? h('div', {
             className: 'is-lightbox',
             onClick: () => setPreview(null),
-            title: '点任意处关闭',
+            title: preview.paths.length > 1 ? '← → 换图，点背景关闭' : '点任意处关闭',
           },
-            h('img', { className: 'is-lightbox-img', src: preview.src, alt: preview.prompt }),
+            h('img', {
+              className: 'is-lightbox-img',
+              src: fileUrl(preview.paths[preview.index]),
+              alt: preview.prompt,
+              onClick: event => event.stopPropagation(),
+            }),
             h('div', { className: 'is-lightbox-bar' },
-              h('code', { className: 'is-lightbox-path' }, preview.path),
+              preview.paths.length > 1
+                ? h('button', {
+                  className: 'is-btn is-nav',
+                  onClick: event => { event.stopPropagation(); stepPreview(-1) },
+                }, '‹ 上一张')
+                : null,
+              h('code', { className: 'is-lightbox-path' }, preview.paths.length > 1
+                ? `${preview.index + 1} / ${preview.paths.length} · ${preview.paths[preview.index]}`
+                : preview.paths[preview.index]),
+              preview.paths.length > 1
+                ? h('button', {
+                  className: 'is-btn is-nav',
+                  onClick: event => { event.stopPropagation(); stepPreview(1) },
+                }, '下一张 ›')
+                : null,
+              h('button', {
+                className: 'is-btn is-primary',
+                onClick: event => {
+                  event.stopPropagation()
+                  setEditor({ path: preview.paths[preview.index], originId: preview.recordId, prompt: preview.prompt })
+                  setPreview(null)
+                },
+              }, '局部修改'),
               h('button', {
                 className: 'is-btn',
                 onClick: event => { event.stopPropagation(); setPreview(null) },
@@ -494,6 +658,200 @@ window.__ModuleLoader__.load({
             ),
           )
           : null,
+        editor
+          ? h(InpaintEditor, {
+            path: editor.path,
+            originId: editor.originId,
+            prompt: editor.prompt,
+            config,
+            onClose: () => setEditor(null),
+            onDone: async message => {
+              setEditor(null)
+              setToast(message)
+              await load()
+            },
+          })
+          : null,
+      )
+    }
+
+    /* ---------------- 局部修改 ---------------- */
+    /**
+     * 在图上拖出矩形，每块配一句提示词，宿主按块逐次重绘（上一块的结果作为下一块的参考图）。
+     * 坐标一律换算成「原图像素」，宿主按原图尺寸造遮罩，避免缩放误差。
+     */
+    function InpaintEditor({ path, originId, prompt: basePrompt, config, onClose, onDone }) {
+      const providers = config?.providers ?? []
+      const [provider, setProvider] = useState(config?.defaultProvider || providers[0]?.id || '')
+      const current = providers.find(item => item.id === provider) ?? providers[0]
+      const [model, setModel] = useState(current?.defaultModel ?? '')
+      const [quality, setQuality] = useState('medium')
+      const [natural, setNatural] = useState(null)
+      const [regions, setRegions] = useState([])
+      const [draft, setDraft] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const drag = useRef(null)
+      const seq = useRef(0)
+
+      const options = splitModels(current?.defaultModel)
+      const modelValue = model || options[0] || ''
+
+      // 换线路时让模型跟着走
+      useEffect(() => {
+        if (!current) return
+        setModel(splitModels(current.defaultModel)[0] ?? '')
+      }, [current?.id, current?.defaultModel])
+
+      const point = (event, box) => {
+        const scaleX = natural.width / box.width
+        const scaleY = natural.height / box.height
+        return {
+          x: Math.max(0, Math.min(natural.width, Math.round((event.clientX - box.left) * scaleX))),
+          y: Math.max(0, Math.min(natural.height, Math.round((event.clientY - box.top) * scaleY))),
+        }
+      }
+
+      const start = event => {
+        if (!natural || busy) return
+        const box = event.currentTarget.getBoundingClientRect()
+        const at = point(event, box)
+        drag.current = { box, from: at }
+        setDraft({ x: at.x, y: at.y, w: 0, h: 0 })
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+      }
+
+      const move = event => {
+        if (!drag.current) return
+        const at = point(event, drag.current.box)
+        const from = drag.current.from
+        setDraft({
+          x: Math.min(from.x, at.x),
+          y: Math.min(from.y, at.y),
+          w: Math.abs(at.x - from.x),
+          h: Math.abs(at.y - from.y),
+        })
+      }
+
+      const finish = () => {
+        const rect = draft
+        drag.current = null
+        setDraft(null)
+        if (!rect || rect.w < 8 || rect.h < 8) return
+        seq.current += 1
+        setRegions(list => [...list, { id: `r${seq.current}`, ...rect, prompt: '' }])
+      }
+
+      const updateRegion = (id, patch) => setRegions(list => list.map(item => (item.id === id ? { ...item, ...patch } : item)))
+      const removeRegion = id => setRegions(list => list.filter(item => item.id !== id))
+
+      const submit = async () => {
+        if (busy) return
+        const ready = regions.filter(item => String(item.prompt ?? '').trim())
+        if (ready.length === 0) {
+          setError('每块区域都要写一句提示词（比如「头发改成银灰色短发」）')
+          return
+        }
+        setBusy(true)
+        setError('')
+        try {
+          const data = await api('/inpaint', {
+            method: 'POST',
+            body: JSON.stringify({
+              source: path,
+              originId,
+              regions: ready.map(item => ({ x: item.x, y: item.y, w: item.w, h: item.h, prompt: item.prompt.trim() })),
+              provider: current?.id,
+              model: (modelValue || model).trim() || undefined,
+              quality,
+            }),
+          })
+          await onDone(`已按 ${ready.length} 块标记修改：${(data.files ?? []).join('  ')}（${data.seconds ?? '?'}s）`)
+        } catch (problem) {
+          setError(String(problem.message ?? problem))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const toPercent = rect => natural
+        ? {
+          left: `${(rect.x / natural.width) * 100}%`,
+          top: `${(rect.y / natural.height) * 100}%`,
+          width: `${(rect.w / natural.width) * 100}%`,
+          height: `${(rect.h / natural.height) * 100}%`,
+        }
+        : {}
+
+      return h('div', { className: 'is-edit', onClick: event => { if (event.target === event.currentTarget) onClose() } },
+        h('div', { className: 'is-edit-head' },
+          h('strong', null, '局部修改'),
+          h('span', { className: 'is-dim' }, path),
+          h('button', { className: 'is-btn', onClick: onClose, style: { marginLeft: 'auto' } }, '取消'),
+        ),
+        h('div', { className: 'is-edit-stage' },
+          h('img', {
+            className: 'is-edit-img',
+            src: fileUrl(path),
+            alt: basePrompt,
+            draggable: false,
+            onLoad: event => setNatural({ width: event.target.naturalWidth, height: event.target.naturalHeight }),
+          }),
+          h('div', {
+            className: 'is-edit-layer',
+            onPointerDown: start,
+            onPointerMove: move,
+            onPointerUp: finish,
+            onPointerCancel: finish,
+          },
+            regions.map((rect, index) => h('div', { key: rect.id, className: 'is-edit-rect', style: toPercent(rect) },
+              h('span', null, `区域 ${index + 1}`))),
+            draft && draft.w > 0 ? h('div', { className: 'is-edit-rect is-edit-rect-draft', style: toPercent(draft) }) : null,
+          ),
+        ),
+        h('div', { className: 'is-hint' }, natural
+          ? `原图 ${natural.width}×${natural.height}：在图上拖出要改的区域，可以拖多块。每块都会单独发一次改图请求（按次计费）。`
+          : '图片加载中…'),
+        regions.length > 0
+          ? h('div', { className: 'is-edit-list' },
+            regions.map((rect, index) => h('div', { key: rect.id, className: 'is-edit-row' },
+              h('span', { className: 'is-dim' }, `区域 ${index + 1}`),
+              h('input', {
+                className: 'is-input',
+                value: rect.prompt,
+                placeholder: '这块改成什么？例如：头发改成银灰色短发',
+                onChange: event => updateRegion(rect.id, { prompt: event.target.value }),
+              }),
+              h('button', { className: 'is-btn', onClick: () => removeRegion(rect.id) }, '删除'),
+            )),
+          )
+          : null,
+        h('div', { className: 'is-row is-actions' },
+          h('div', { className: 'is-field' },
+            h('label', { className: 'is-label' }, '线路'),
+            h('select', { className: 'is-input', value: current?.id ?? '', onChange: event => setProvider(event.target.value) },
+              providers.map(item => h('option', { key: item.id, value: item.id }, `${item.label}（${item.id}）`))),
+          ),
+          h('div', { className: 'is-field is-grow' },
+            h('label', { className: 'is-label' }, '模型'),
+            options.length > 0
+              ? h('select', { className: 'is-input', value: modelValue, onChange: event => setModel(event.target.value) },
+                (options.includes(modelValue) ? options : [...options, modelValue]).filter(Boolean)
+                  .map(name => h('option', { key: name, value: name }, name)))
+              : h('input', { className: 'is-input', value: model, placeholder: '例如 gpt-image-2.6-sunburst', onChange: event => setModel(event.target.value) }),
+          ),
+          h('div', { className: 'is-field is-narrow' },
+            h('label', { className: 'is-label' }, '质量'),
+            h('select', { className: 'is-input', value: quality, onChange: event => setQuality(event.target.value) },
+              ['low', 'medium', 'high'].map(item => h('option', { key: item, value: item }, item))),
+          ),
+          h('button', {
+            className: 'is-btn is-primary',
+            disabled: busy || regions.length === 0,
+            onClick: submit,
+          }, busy ? '局部重绘中…' : `按标记生成（${regions.length} 块）`),
+        ),
+        error ? h('div', { className: 'is-error' }, error) : null,
       )
     }
 
@@ -786,12 +1144,34 @@ window.__ModuleLoader__.load({
     function ConfigPane({ config, reload }) {
       const [defaultProvider, setDefaultProvider] = useState(config?.defaultProvider ?? '')
       const [outputDir, setOutputDir] = useState(config?.outputDir ?? '')
+      const [picking, setPicking] = useState(false)
+      const [pickNote, setPickNote] = useState('')
       const providers = config?.providers ?? []
 
       useEffect(() => {
         setDefaultProvider(config?.defaultProvider ?? '')
         setOutputDir(config?.outputDir ?? '')
       }, [config?.defaultProvider, config?.outputDir])
+
+      /** 用宿主自带的系统文件夹选择框挑出图目录（只有桌面版本机有原生选择器）。 */
+      const pickOutputDir = async () => {
+        if (picking) return
+        setPicking(true)
+        setPickNote('')
+        try {
+          const data = await api('/pick-dir', { method: 'POST', body: '{}' })
+          if (data?.path) {
+            setOutputDir(data.path)
+            setPickNote('选好了，点「保存」才写进设置')
+          } else if (data?.canceled) {
+            setPickNote('已取消')
+          }
+        } catch (problem) {
+          setPickNote(String(problem.message ?? problem))
+        } finally {
+          setPicking(false)
+        }
+      }
 
       const saveGlobal = async () => {
         await api('/config', {
@@ -815,8 +1195,15 @@ window.__ModuleLoader__.load({
             h('label', { className: 'is-label' }, '出图目录（空＝工作区 images/）'),
             h('input', { className: 'is-input', value: outputDir, placeholder: config?.workspace, onChange: event => setOutputDir(event.target.value) }),
           ),
+          h('button', {
+            className: 'is-btn',
+            disabled: picking,
+            title: '打开系统的文件夹选择框（选完还要点「保存」）',
+            onClick: pickOutputDir,
+          }, picking ? '选择中…' : '选择…'),
           h('button', { className: 'is-btn', onClick: saveGlobal }, '保存'),
         ),
+        pickNote ? h('div', { className: 'is-hint' }, pickNote) : null,
         providers.map(item => h(ProviderCard, { key: item.id, provider: item, onSaved: reload })),
         h(NewProviderForm, { onSaved: reload }),
         h('div', { className: 'is-note' },
@@ -921,7 +1308,7 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         // 自检脚本（tools/test-client.mjs）用它把各页面单独渲染一遍，正常运行不读这个字段
         if (typeof window !== 'undefined') {
-          window.__dshImageStudio = { store, setOpen, setTab, pushSeed, Panel, GeneratePane, HistoryPane, ConfigPane, ProviderCard, NewProviderForm, splitModels, bumpSize, highSpec }
+          window.__dshImageStudio = { store, setOpen, setTab, pushSeed, Panel, GeneratePane, HistoryPane, ConfigPane, ProviderCard, NewProviderForm, InpaintEditor, splitModels, bumpSize, highSpec }
         }
         const style = document.createElement('style')
         style.id = CSS_ID
@@ -944,11 +1331,6 @@ window.__ModuleLoader__.load({
 .is-results{flex:1 1 54%;overflow:auto;padding-right:4px}
 .is-label{font-size:12px;color:var(--dsw-alias-label-secondary)}
 .is-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.is-inline{display:flex;align-items:center;gap:8px}
-.is-inline>.is-input{flex:1 1 auto;min-width:0}
-.is-inline>.is-link{flex:0 0 auto;white-space:nowrap}
-.is-link{background:none;border:none;padding:0;font-size:11px;color:var(--dsw-alias-label-secondary);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
-.is-link:hover{color:var(--dsw-alias-label-primary)}
 .is-row{display:flex;gap:10px;align-items:flex-end}
 .is-actions{margin-top:4px;align-items:center}
 .is-field{display:flex;flex-direction:column;gap:4px;min-width:120px}
@@ -968,9 +1350,26 @@ window.__ModuleLoader__.load({
 .is-card-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--dsw-alias-label-secondary);margin-bottom:8px}
 .is-thumbs{display:flex;gap:8px;flex-wrap:wrap}
 .is-thumb{max-width:100%;max-height:320px;border-radius:8px;display:block}
+.is-thumb-wrap{position:relative;display:inline-block;line-height:0}
+.is-thumb-tag{position:absolute;left:6px;bottom:6px;padding:1px 6px;border-radius:999px;background:rgba(0,0,0,.62);color:#fff;font-size:10px;line-height:1.6;pointer-events:none}
+.is-edit{position:fixed;inset:0;z-index:10001;display:flex;flex-direction:column;gap:10px;padding:16px 18px;background:rgba(0,0,0,.86);color:#fff;overflow:auto}
+.is-edit-head{display:flex;align-items:center;gap:10px;font-size:13px}
+.is-edit-head .is-dim,.is-edit .is-dim{color:#c9c9c9}
+.is-edit .is-hint{color:#c9c9c9}
+.is-edit .is-label{color:#c9c9c9}
+.is-edit-stage{position:relative;align-self:center;line-height:0;cursor:crosshair;touch-action:none}
+.is-edit-img{max-width:94vw;max-height:58vh;border-radius:8px;display:block;user-select:none}
+.is-edit-layer{position:absolute;inset:0}
+.is-edit-rect{position:absolute;border:2px solid #ffd400;background:rgba(255,212,0,.16);border-radius:3px;pointer-events:none}
+.is-edit-rect span{position:absolute;left:0;top:0;font-size:11px;line-height:1.6;padding:0 5px;background:#ffd400;color:#111;border-radius:3px 0 3px 0}
+.is-edit-rect-draft{border-style:dashed}
+.is-edit-list{display:flex;flex-direction:column;gap:6px;max-height:22vh;overflow:auto;padding-right:4px}
+.is-edit-row{display:flex;align-items:center;gap:8px}
+.is-edit-row>.is-input{flex:1 1 auto;min-width:0}
+.is-edit .is-input,.is-edit .is-select{color:#111}
 .is-thumb-click{cursor:zoom-in}
 .is-lightbox{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;background:rgba(0,0,0,.78);cursor:zoom-out}
-.is-lightbox-img{max-width:94vw;max-height:82vh;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.6);object-fit:contain;background:#111}
+.is-lightbox-img{max-width:94vw;max-height:82vh;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.6);object-fit:contain;background:#111;cursor:default}
 .is-lightbox-bar{display:flex;align-items:center;gap:10px;max-width:94vw}
 .is-lightbox-path{font-size:11px;color:#d0d0d0;word-break:break-all;white-space:normal}
 .is-lightbox-bar>.is-btn{cursor:pointer;flex:0 0 auto}
@@ -979,6 +1378,8 @@ window.__ModuleLoader__.load({
 .is-provider{border:1px solid var(--dsw-alias-border-l2);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;background:var(--dsw-alias-bg-layer-2)}
 .is-provider-head{display:flex;align-items:center;gap:8px;font-size:13px}
 .is-dim{color:var(--dsw-alias-label-secondary);font-size:11px}
+.is-badge{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:999px;border:1px solid var(--dsw-alias-label-secondary);color:var(--dsw-alias-label-primary);font-size:10px;line-height:1.5}
+.is-badge-ghost{border-style:dashed;color:var(--dsw-alias-label-secondary)}
 .is-ok{color:#3fb950;font-size:11px}
 .is-bad{color:var(--dsw-alias-state-error-primary);font-size:11px}
 .is-note{font-size:11px;color:var(--dsw-alias-label-secondary);display:flex;flex-direction:column;gap:4px;margin-top:4px}

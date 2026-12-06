@@ -8,14 +8,18 @@
  * 线路（provider）都是普通对象：kind 决定用哪个协议，baseUrl 决定打到哪个中转站，
  * 所以「换中转站」= 改 baseUrl + 换 key，不用改代码。
  */
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { extname, isAbsolute, join, resolve, sep as SEP } from 'node:path'
+import { dirname, extname, isAbsolute, join, resolve, sep as SEP } from 'node:path'
 import { defineTool } from './runtime.js'
 import { generateGemini, generateOpenAI, listModels, ProviderError } from './providers.js'
-import { appendHistory, clearHistory, historyPath, loadHistory, removeHistory, updateHistory } from './history.js'
-import { loadState, mergeProviders, saveState, statePath } from './settings.js'
+import { imageDimensions } from './image-size.js'
+import { autoPickHighRes } from './highres.js'
+import { buildMaskPng, coverage } from './mask.js'
+import { flattenPng } from './png.js'
+import { appendHistory, attachDerivative, clearHistory, historyPath, loadHistory, removeHistory, updateHistory } from './history.js'
+import { loadState, mergeProviders, saveState, stateHome, statePath } from './settings.js'
 import { requestBuffer } from './transport.js'
 
 export const name = 'dsh-image-studio'
@@ -46,6 +50,21 @@ function splitModels(text) {
 }
 /** 一眼像是生图模型的模型名（面板据此把可画图的排前面）。 */
 const IMAGE_MODEL_RE = /image|banana|dall|gpt-image|flux|seedream|qwen-image|sora|imagen/i
+/** 出高清版时最多等多久去扫模型清单（超时就按原线路走，别把按钮卡死）。 */
+const HIGH_RES_SCAN_MS = 8000
+
+/** 给一个 promise 加超时：超时返回 undefined，底层请求自己继续跑（结果会进缓存）。 */
+async function withTimeout(promise, ms) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise(resolve => { timer = setTimeout(() => resolve(undefined), ms) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 function stamp(date = new Date()) {
   const pad = value => String(value).padStart(2, '0')
@@ -111,11 +130,17 @@ function buildProviders(config, state) {
 }
 
 function pickProvider(providers, requestedId, defaultId) {
-  const wanted = String(requestedId ?? defaultId ?? '').trim()
+  const wanted = String(requestedId ?? '').trim()
   if (wanted) {
     const hit = providers.find(provider => provider.id === wanted)
     if (hit) return hit
     throw new Error(`没有这条线路：${wanted}。可用：${providers.map(provider => provider.id).join(', ')}`)
+  }
+  // 默认线路可能被删了（settings 里还留着旧 id）：退回第一条，别让不传 provider 的调用直接报错
+  const fallback = String(defaultId ?? '').trim()
+  if (fallback) {
+    const hit = providers.find(provider => provider.id === fallback)
+    if (hit) return hit
   }
   if (providers.length === 0) throw new Error('没有任何生图线路，先跑 image_config（action: set）配一条。')
   return providers[0]
@@ -135,7 +160,7 @@ async function writeItem(item, target) {
   }
   await mkdir(join(target, '..'), { recursive: true })
   await writeFile(target, bytes)
-  return bytes.length
+  return bytes
 }
 
 export function apply(ctx, config) {
@@ -197,48 +222,231 @@ export function apply(ctx, config) {
         `img-${stamp()}-${randomTag()}.${outputFormat}`)
 
     const files = []
+    const buffers = []
     for (let index = 0; index < result.items.length; index += 1) {
       const item = result.items[index]
       const target = result.items.length === 1
         ? baseDir
         : baseDir.replace(/(\.[a-z0-9]+)$/i, `-${index + 1}$1`)
-      await writeItem(item, target)
+      buffers.push(await writeItem(item, target))
       files.push(target)
       generated.add(target)
     }
 
     const seconds = Math.round((Date.now() - startedAt) / 100) / 10
-    const shape = provider.kind === 'gemini-image'
+    // 真实像素：中转站不一定按 size 出图（实测有线路无论传什么都回 1024x1536），
+    // 所以量一遍写盘后的图，别拿「请求的尺寸」冒充结果。
+    const actual = imageDimensions(buffers[0])
+    const actualText = actual ? `${actual.width}x${actual.height}` : ''
+    const requestedText = provider.kind === 'gemini-image'
       ? `${params.aspectRatio ?? '默认比例'} / ${params.imageSize ?? provider.defaultImageSize ?? '默认档'}`
-      : `${outSize ?? '默认尺寸'} / quality=${quality ?? '默认'}`
+      : String(outSize ?? '默认尺寸')
+    const sizeIgnored = Boolean(
+      actual
+      && provider.kind !== 'gemini-image'
+      && /^\d+x\d+$/i.test(String(outSize ?? ''))
+      && actualText.toLowerCase() !== String(outSize).toLowerCase(),
+    )
+    const shape = provider.kind === 'gemini-image'
+      ? `${requestedText}${actualText ? `（实际 ${actualText}）` : ''}`
+      : `${actualText || requestedText}${sizeIgnored ? `（请求 ${outSize} 未生效）` : ''} / quality=${quality ?? '默认'}`
 
     // 历史记录只是记录：写不进去也不能让这次出图算失败
+    const details = {
+      at: new Date().toISOString(),
+      prompt: String(params.prompt ?? ''),
+      provider: provider.id,
+      model,
+      shape,
+      seconds,
+      files,
+      params: {
+        size: outSize ?? '',
+        requestedSize: outSize ?? '',
+        actualSize: actualText,
+        sizeIgnored: sizeIgnored || undefined,
+        quality: quality ?? '',
+        aspectRatio: params.aspectRatio ?? '',
+        imageSize: params.imageSize ?? '',
+        n,
+        outputFormat,
+        referenceImages: references,
+      },
+      source: params.source ?? 'tool',
+    }
+    const variant = params.variant ? String(params.variant) : ''
+    const originId = params.originId ? String(params.originId) : ''
     let record
     try {
-      record = await appendHistory({
-        at: new Date().toISOString(),
-        prompt: String(params.prompt ?? ''),
-        provider: provider.id,
-        model,
-        shape,
-        seconds,
-        files,
-        params: {
-          size: outSize ?? '',
-          quality: quality ?? '',
-          aspectRatio: params.aspectRatio ?? '',
-          imageSize: params.imageSize ?? '',
-          n,
-          outputFormat,
-          referenceImages: references,
-        },
-        source: params.source ?? 'tool',
-      })
+      if (variant && originId) {
+        // 「出高清版」不新增记录：挂到原记录的 derivatives 上，面板并排画在原图右边
+        record = await attachDerivative(originId, { kind: variant, ...details })
+        if (record === undefined) {
+          // 原记录已经被删了：退回普通记录，至少别丢这次出图
+          record = await appendHistory({ ...details, originId, variant })
+        }
+      } else {
+        record = await appendHistory(details)
+      }
     } catch (error) {
       ctx.logger?.warn?.(`[dsh-image-studio] 历史没写上：${error?.message ?? error}`)
     }
 
     return { provider, model, files, seconds, texts: result.texts, shape, record }
+  }
+
+  /** 局部重绘的提示词：把「只改这块」写死，别让模型顺手整张重画。 */
+  function composeInpaintPrompt(prompt, { index, total, gemini }) {
+    const lines = [
+      String(prompt).trim(),
+      '',
+      `只修改遮罩标出的区域（第 ${index + 1}/${total} 块）。遮罩之外的构图、人物、服装、背景必须和参考图完全一致，不要重画整张图。`,
+    ]
+    if (gemini) lines.push('第二张图是遮罩：白色区域就是要修改的地方，黑色区域保持原样。')
+    return lines.join('\n')
+  }
+
+  /**
+   * 局部修改：按圈出来的矩形逐块重绘，上一块的结果作为下一块的参考图。
+   * 每块都发一次改图请求（各记一张的钱），所以面板里默认只支持少量区块。
+   */
+  async function performInpaint(settings, params, signal) {
+    const provider = pickProvider(settings.providers, params.provider, settings.defaultProvider)
+    const apiKey = resolveKey(provider)
+    if (!apiKey) {
+      throw new Error(
+        `线路 ${provider.id} 没有 key。到面板的「线路」页填一个，`
+        + `或者设环境变量 ${provider.apiKeyEnv || 'QUEQIAO_KEY'} 后重启 DSH。`,
+      )
+    }
+    const model = splitModels(params.model || provider.defaultModel)[0] ?? ''
+    if (!model) throw new Error(`线路 ${provider.id} 没有默认模型，调用时传 model。`)
+
+    const source = absolutePath(String(params.source ?? ''))
+    if (!source) throw new Error('要给源图绝对路径（source）。')
+    if (!existsSync(source)) throw new Error(`源图不存在：${source}`)
+
+    const regions = (Array.isArray(params.regions) ? params.regions : [])
+      .map(item => ({
+        prompt: String(item?.prompt ?? '').trim(),
+        x: Number(item?.x ?? 0),
+        y: Number(item?.y ?? 0),
+        w: Number(item?.w ?? 0),
+        h: Number(item?.h ?? 0),
+      }))
+      .filter(item => item.prompt && item.w > 0 && item.h > 0)
+    if (regions.length === 0) throw new Error('先圈一块要改的地方，并写上提示词。')
+    if (regions.length > 8) throw new Error('一次最多 8 块（每块都是一次计费请求）。')
+
+    const sourceBuffer = await readFile(source)
+    const dims = imageDimensions(sourceBuffer)
+    if (!dims) throw new Error('读不出源图尺寸（支持 PNG / JPEG / WebP）。')
+
+    const gemini = provider.kind === 'gemini-image'
+    const maskMode = gemini ? 'white' : (params.maskMode === 'white' ? 'white' : 'alpha')
+    const quality = params.quality ?? provider.defaultQuality ?? 'medium'
+    const maskDir = join(stateHome(), 'masks')
+    await mkdir(maskDir, { recursive: true })
+
+    const tag = `${stamp()}-${randomTag()}`
+    const masks = []
+    const scratch = []
+    const startedAt = Date.now()
+    const runner = gemini ? generateGemini : generateOpenAI
+    let working = sourceBuffer
+    let lastBytes
+
+    for (let index = 0; index < regions.length; index += 1) {
+      const region = regions[index]
+      const mask = buildMaskPng(dims.width, dims.height, [region], maskMode)
+      const maskPath = join(maskDir, `${tag}-${index + 1}.png`)
+      await writeFile(maskPath, mask)
+      masks.push(maskPath)
+
+      // 带透明通道的源图先压白底：中转站收到 RGBA 会把透明区压成黑色
+      const referencePath = join(tmpdir(), `dsh-image-studio-ref-${tag}-${index + 1}.png`)
+      await writeFile(referencePath, flattenPng(working))
+      scratch.push(referencePath)
+
+      const result = await runner(provider, {
+        apiKey,
+        prompt: composeInpaintPrompt(region.prompt, { index, total: regions.length, gemini }),
+        model,
+        n: 1,
+        references: [referencePath],
+        mask: { buffer: mask },
+        quality,
+        outputFormat: 'png',
+      }, signal)
+
+      const item = result.items?.[0]
+      if (!item) throw new Error('线路没有返回图片')
+      const stepPath = join(tmpdir(), `dsh-image-studio-step-${tag}-${index + 1}.png`)
+      lastBytes = await writeItem(item, stepPath)
+      working = lastBytes
+      scratch.push(stepPath)
+    }
+
+    if (!lastBytes) throw new Error('没有拿到结果图')
+
+    const targetDir = settings.outputDir ? absolutePath(settings.outputDir) : join(workspaceDir(), DEFAULT_OUTPUT_DIR)
+    const target = join(targetDir, `img-${stamp()}-${randomTag()}.png`)
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, lastBytes)
+    generated.add(target)
+
+    const actual = imageDimensions(lastBytes)
+    const seconds = Math.round((Date.now() - startedAt) / 100) / 10
+    const shape = `${actual ? `${actual.width}x${actual.height}` : `${dims.width}x${dims.height}`}（局部改 ${regions.length} 处） / quality=${quality}`
+
+    const details = {
+      at: new Date().toISOString(),
+      prompt: regions.map(region => region.prompt).join('；'),
+      provider: provider.id,
+      model,
+      shape,
+      seconds,
+      files: [target],
+      params: {
+        regions,
+        masks,
+        source,
+        quality,
+        outputFormat: 'png',
+        coverage: coverage(regions, dims.width, dims.height),
+      },
+      source: params.sourceKind ?? 'panel',
+    }
+
+    const originId = params.originId ? String(params.originId) : ''
+    let record
+    try {
+      if (originId) {
+        record = await attachDerivative(originId, { kind: 'inpaint', ...details })
+        if (record === undefined) record = await appendHistory({ ...details, originId, variant: 'inpaint' })
+      } else {
+        record = await appendHistory({ ...details, variant: 'inpaint' })
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`[dsh-image-studio] 局部修改没写进历史：${error?.message ?? error}`)
+    }
+
+    // 中间文件用完就删，只留最终的图和遮罩
+    for (const file of scratch) {
+      try { await rm(file, { force: true }) } catch { /* 删不掉就算了 */ }
+    }
+
+    return {
+      ok: true,
+      provider: provider.id,
+      model,
+      files: [target],
+      masks,
+      shape,
+      seconds,
+      regions: regions.length,
+      record: record ?? null,
+    }
   }
 
   /** 面板和工具共用的「改设置」：返回写盘路径与新线路表。 */
@@ -521,6 +729,45 @@ export function apply(ctx, config) {
     // 面板能改 key、能花 token，只对本机开放
     if (!isLocalRequest(req)) return sendJson(res, 403, { error: '只接受本机请求' })
 
+    if (action === 'pick-dir' && req.method === 'POST') {
+      // 借宿主的目录选择器（桌面版是系统文件夹对话框）。拿不到就明确报错，
+      // 让用户手填——绝不假装选好了。
+      const picker = ctx.get?.('directoryPicker', false) ?? ctx.directoryPicker
+      const capability = picker?.capability?.()
+      if (capability?.kind !== 'native' || typeof capability.pick !== 'function') {
+        return sendJson(res, 501, {
+          error: capability?.kind === 'browse'
+            ? '这个部署用的是网页版目录浏览（多半是远程访问），拿不到本机绝对路径；出图目录手填一下'
+            : '宿主没提供目录选择器（不是桌面版本机？）；出图目录手填一下',
+        })
+      }
+      const controller = new AbortController()
+      let settled = false
+      const onClose = () => { if (!settled) controller.abort() }
+      res.on('close', onClose)
+      try {
+        const picked = await capability.pick(controller.signal)
+        settled = true
+        return sendJson(res, 200, { ok: true, path: picked ?? '', canceled: !picked })
+      } catch (error) {
+        settled = true
+        return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+      } finally {
+        settled = true
+        res.off?.('close', onClose)
+      }
+    }
+
+    if (action === 'inpaint' && req.method === 'POST') {
+      const body = await readBody(req)
+      try {
+        const outcome = await performInpaint(await currentSettings(), body ?? {}, undefined)
+        return sendJson(res, 200, outcome)
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+      }
+    }
+
     if (action === 'config' && req.method === 'GET') {
       return sendJson(res, 200, publicState(await currentSettings()))
     }
@@ -580,7 +827,12 @@ export function apply(ctx, config) {
       if (!record) return sendJson(res, 404, { error: `没有这条记录：${id}` })
       let removedFiles = 0
       if (body?.withFile) {
-        for (const file of record.files ?? []) {
+        // 原图 + 挂在上面的高清版等衍生图一起删
+        const all = [
+          ...(record.files ?? []),
+          ...(record.derivatives ?? []).flatMap(item => item?.files ?? []),
+        ]
+        for (const file of all) {
           try { await rm(file, { force: true }); removedFiles += 1 } catch { /* 文件可能已被手动删掉 */ }
         }
       }
@@ -612,7 +864,35 @@ export function apply(ctx, config) {
       const body = await readBody(req)
       if (!body?.prompt) return sendJson(res, 400, { error: 'prompt 不能为空' })
       try {
-        const outcome = await performGeneration(await currentSettings(), { ...body, source: 'panel' }, undefined)
+        const settings = await currentSettings()
+        let picked
+        const params = { ...body, source: 'panel' }
+        if (body?.autoHighres) {
+          // 「出高清版」先扫一遍线路里的模型：有 2K/4K 能力的就换过去，扫不到就按原线路走
+          picked = await withTimeout(
+            autoPickHighRes({
+              providers: settings.providers,
+              apiKeyOf: resolveKey,
+              listModels,
+              preferredId: String(body.provider ?? ''),
+              preferredModel: String(body.model ?? ''),
+              defaultId: settings.defaultProvider,
+            }),
+            HIGH_RES_SCAN_MS,
+          )
+          if (picked) {
+            params.provider = picked.provider.id
+            params.model = picked.model
+            if (picked.family === 'gemini' && !params.imageSize) params.imageSize = '4K'
+          }
+        }
+        const outcome = await performGeneration(settings, params, undefined).catch(async error => {
+          // 自动挑的模型是「按名字猜」的：这条线路上可能根本调不通（没有 edits、分组不对、
+          // 模型名是营销名）。失败就退回原线路原模型再来一次，别让按钮直接红掉。
+          if (!picked) throw error
+          picked = { ...picked, failed: true }
+          return performGeneration(settings, { ...body, source: 'panel' }, undefined)
+        })
         return sendJson(res, 200, {
           ok: true,
           provider: outcome.provider.id,
@@ -622,6 +902,9 @@ export function apply(ctx, config) {
           files: outcome.files,
           texts: outcome.texts ?? [],
           record: outcome.record ?? null,
+          picked: picked
+            ? { provider: picked.provider.id, model: picked.model, family: picked.family, failed: Boolean(picked.failed) }
+            : body?.autoHighres ? null : undefined,
         })
       } catch (error) {
         return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })

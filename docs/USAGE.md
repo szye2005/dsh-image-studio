@@ -2,6 +2,8 @@
 
 Generate images inside DSH through a relay. GPT-image speaks the OpenAI protocol, Gemini Nano Banana the Google one; both support reference-image editing (keep the face, change the outfit, change the background).
 
+> Install: in the sidebar open **Plugins → Add plugin** and enter one of **package name / GitHub repository URL / local package directory** (e.g. `https://github.com/szye2005/dsh-image-studio` or `D:\plugins\dsh-image-studio`). The GitHub URL form needs `git` on the machine. Restart DSH afterwards.
+
 ## 1. Configure one provider
 
 Open the panel with the 🎨 button at the bottom of the sidebar, then the **Providers** tab:
@@ -22,7 +24,7 @@ Providers can be added and deleted freely; a deleted factory provider does not c
 - Size is free-form: `1024x1024`, `1242×1660`, `auto`. Empty means the provider default.
 - Quality `low / medium / high / auto` applies to the OpenAI protocol only; Gemini providers swap that for aspect ratio + `1K/2K/4K`.
 - Reference images: absolute paths, one per line (1–16), which switches the call to the edit endpoint.
-- Files land in the output directory (default `images/` under the current working directory).
+- Files land in the output directory (default `images/` under the current working directory). In the **Providers** tab, the folder field has a **Select…** button that opens the OS folder chooser; press **Save** afterwards.
 
 ## 3. Keeping it cheap
 
@@ -30,11 +32,11 @@ Providers can be added and deleted freely; a deleted factory provider does not c
 2. For cheap finals use the per-image group: model names ending in `-th` cost about ¥0.08 up to 1600px.
 3. Prefer `sunburst` models for identity-preserving edits; one good pass beats three redraws.
 4. Reuse history parameters instead of retyping the whole prompt.
-5. "Render high-res (high)" is for finals only: `high` quality plus doubled dimensions costs an order of magnitude more.
+5. "Render high-res (reference this)" is for finals only: it re-edits the original image at `high` quality with doubled dimensions, which costs an order of magnitude more.
 
 ## 4. History
 
-Every generation is recorded (prompt, parameters, provider, file): click to zoom, edit the prompt, reuse parameters, edit that image again, render high-res, delete one entry or all. Up to 300 entries.
+Every generation is recorded (prompt, parameters, provider, file): click to zoom (when a record holds several images, the preview has `‹ / ›` buttons and ← → keys to flip through them), **edit a region** (open the preview → **局部修改** → drag rectangles over the areas to change and give each one its own prompt, e.g. "hair → silver short cut"; each region is one paid edit call and the result lands as a `局部改` derivative next to the original), edit the prompt, reuse parameters, edit that image again, render a high-res version (**appears side by side to the right of the original in the same card**, tagged `高清版`; no new entry, and the original file and entry stay untouched). Before generating it scans every provider's model list and switches to a `2K/4K`-named model or a Gemini/Nano Banana one when available, falling back to the original provider. Delete one entry or all. Up to 300 entries.
 
 ## 5. From the CLI
 
