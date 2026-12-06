@@ -264,4 +264,67 @@ check('出图请求真的打到 generation 接口', Boolean(seen.find(item => it
 check('出图成功并落盘', generated.status === 200 && JSON.parse(generated.body).ok === true, String(generated.status))
 genRelay.close()
 
+/* ---------------- 参考图路径：漏分隔符要能修，修不了要给候选 ---------------- */
+const { mkdir: makeDirs } = await import('node:fs/promises')
+const shotDir = join(process.env.DSH_HOME, 'Downloads')
+await makeDirs(shotDir, { recursive: true })
+const shotFile = join(shotDir, '清新粉蓝系少女棚拍全身肖像.png')
+await writeFile(shotFile, Buffer.from(PNG_1PX, 'base64'))
+// 用户手打最容易犯的错：目录和文件名之间漏了一个 \
+const typoPath = shotDir + shotFile.slice(shotDir.length + 1)
+
+const statFixed = await call('GET', `/_dsh-image-studio/stat?p=${encodeURIComponent(typoPath)}`)
+const fixedBody = JSON.parse(statFixed.body)
+check('/stat 漏分隔符能修好',
+  statFixed.status === 200 && fixedBody.exists === true && fixedBody.repaired === true && fixedBody.path === shotFile,
+  fixedBody.path)
+
+const statNear = await call('GET', `/_dsh-image-studio/stat?p=${encodeURIComponent(join(shotDir, '清新粉蓝系少女.png'))}`)
+const nearBody = JSON.parse(statNear.body)
+check('/stat 文件名不对时给同目录候选',
+  statNear.status === 200 && nearBody.exists === false && (nearBody.candidates ?? []).includes(shotFile),
+  JSON.stringify(nearBody.candidates))
+
+const editSeen = []
+const editRelay = createServer((req, res) => {
+  const chunks = []
+  req.on('data', chunk => chunks.push(chunk))
+  req.on('end', () => {
+    editSeen.push({ url: req.url, bytes: Buffer.concat(chunks) })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ data: [{ b64_json: PNG_1PX }] }))
+  })
+})
+await new Promise(done => editRelay.listen(0, '127.0.0.1', done))
+await call('POST', '/_dsh-image-studio/config', { provider: 'queqiao-gpt', baseUrl: `http://127.0.0.1:${editRelay.address().port}` })
+
+const fixedGen = await call('POST', '/_dsh-image-studio/generate', {
+  provider: 'queqiao-gpt',
+  prompt: '漏了分隔符的参考图也要能改图',
+  referenceImages: [typoPath],
+  quality: 'low',
+})
+const fixedGenBody = JSON.parse(fixedGen.body)
+const editCall = editSeen.find(item => item.url.includes('/images/edits'))
+check('出图时参考图漏分隔符会自动修好',
+  fixedGen.status === 200 && fixedGenBody.ok === true && Boolean(editCall),
+  `status=${fixedGen.status} 打到=${editCall ? '/images/edits' : '(没打到)'}`)
+check('修路径的说明会回给用户',
+  (fixedGenBody.texts ?? []).some(text => text.includes('分隔符')),
+  JSON.stringify(fixedGenBody.texts))
+check('修好的路径会写进历史记录',
+  (fixedGenBody.record?.params?.referenceImages ?? []).includes(shotFile),
+  JSON.stringify(fixedGenBody.record?.params?.referenceImages))
+editRelay.close()
+
+const hopeless = await call('POST', '/_dsh-image-studio/generate', {
+  provider: 'queqiao-gpt',
+  prompt: '根本不存在的参考图',
+  referenceImages: [join(shotDir, 'zzz没这个文件.png')],
+})
+const hopelessBody = JSON.parse(hopeless.body)
+check('参考图真不存在时报人话（不是 ENOENT）',
+  hopeless.status === 500 && hopelessBody.error.includes('参考图读不到') && !hopelessBody.error.includes('ENOENT'),
+  String(hopelessBody.error).slice(0, 60))
+
 console.log(routes.size === 1 && registered.size === 2 ? 'ALL GOOD' : 'CHECK MANUALLY')

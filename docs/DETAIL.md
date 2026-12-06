@@ -292,5 +292,16 @@ DSH 的插件页不是一个「要插件自己注册」的界面，而是把 pro
 
 卸载行为：`removeBundle()` → `pnpm remove` + 从 `dsh.profile.bundles` 摘掉这一行；插件自己的数据（`~/.dsh/image-studio/settings.json`、`history.json`、出图目录）不动，需要的话手删。
 
+## 参考图路径核对（src/paths.js）
+
+面板里手敲绝对路径最容易犯的错是**漏分隔符**：`D:\...\Downloads清新粉蓝系少女棚拍全身肖像.png`（目录 `Downloads` 和文件名粘在一起），报出来只有一句 `ENOENT: no such file or directory, open '...'`，用户完全看不出哪错了。
+
+- `repairPath(input)`：先 `rootOf()` 认根（`D:\` / `\\host\share\` / `/`），从根往下逐段核对。某段 `join(cursor, seg)` 不存在时，把这段在每个位置切开试 `join(cursor, left)` 是不是**已存在的目录**：只有一个这样的切法才补分隔符（右半段当下一段继续核对，可能还漏一个）；有多个切法直接抛「路径拆不出唯一解释（候选：…）」，绝不瞎猜。`MAX_SEGMENT = 400` 只是防着超长字符串把循环跑飞。
+- `nearMatches(target, limit = 5)`：文件确实不存在时，在 `dirname(target)` 里按「互相包含 > 公共前缀（≥3）」打分，给同目录相近文件名当候选。
+- `resolveReadable(input, label)`：上面两个的组合，是读图前的唯一入口。修好了返回 `{path, notes}`；修不了抛 `参考图读不到：<路径>。同目录下相近的文件：…`（错误文案直接给用户看，所以是人话不是 ENOENT）。
+- 接入点：`performGeneration()` 的 `referenceImages` 每条都过它，notes 汇总进返回值的 `texts`（面板结果卡片会显示），**历史记录里存的是修好后的路径**；`performInpaint()` 的 `source` 同样过它，notes 走返回值的 `notes` 字段。
+- 面板：参考图输入框 `onBlur` → `GET /_dsh-image-studio/stat?p=`。`exists:false` 的行标红 + 给候选的「用这个」按钮（点了把那一行换成候选路径）；`exists:true && repaired:true` 的行提示「路径已自动补全：<最终路径>」。
+- 自检：`tools/test-panel.mjs` 6 项（`/stat` 补分隔符、`/stat` 给候选、出图自动修好并真的打到 `/images/edits`、notes 回给用户、历史存修好的路径、真不存在时报人话且不含 ENOENT）；`tools/test-client.mjs` 4 项源码断言（`onBlur: checkRefs`、`/stat?p=`、`useCandidate`/`is-mini`、结果卡片渲染 `item.texts`）。
+
 
 

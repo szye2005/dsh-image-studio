@@ -1,6 +1,6 @@
 {
   "name": "dsh-image-studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "GPT-image / Gemini Nano Banana 生图与改图工具：在 DSH 里直接画图，随时切换中转站、线路与模型",
   "type": "module",
   "main": "src/index.js",

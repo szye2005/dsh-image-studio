@@ -371,4 +371,10 @@ if (internals) {
     fakeConfig.providers,
   )
   check('自动换 Gemini 线路时带上推断比例', highFromLandscape.aspectRatio === '3:2', String(highFromLandscape.aspectRatio))
+
+  /* ---------------- 参考图路径检查（漏分隔符那类手打错误） ---------------- */
+  check('参考图输入框失焦会去问宿主 /stat', source.includes('onBlur: checkRefs') && source.includes('/stat?p='))
+  check('路径不对时给「用这个」候选按钮', source.includes('useCandidate') && source.includes('is-mini') && source.includes('candidates'))
+  check('自动补全后告诉用户最终路径', source.includes('路径已自动补全'))
+  check('宿主带回的说明（texts）会显示在结果卡片上', source.includes('item.texts'))
 }

@@ -8,7 +8,7 @@
  * 线路（provider）都是普通对象：kind 决定用哪个协议，baseUrl 决定打到哪个中转站，
  * 所以「换中转站」= 改 baseUrl + 换 key，不用改代码。
  */
-import { appendFileSync, existsSync } from 'node:fs'
+import { appendFileSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, isAbsolute, join, resolve, sep as SEP } from 'node:path'
@@ -21,6 +21,7 @@ import { flattenPng } from './png.js'
 import { appendHistory, attachDerivative, clearHistory, historyPath, loadHistory, removeHistory, updateHistory } from './history.js'
 import { loadState, mergeProviders, saveState, stateHome, statePath } from './settings.js'
 import { requestBuffer } from './transport.js'
+import { nearMatches, repairPath, resolveReadable } from './paths.js'
 
 export const name = 'dsh-image-studio'
 
@@ -190,7 +191,14 @@ export function apply(ctx, config) {
     const model = splitModels(params.model || provider.defaultModel)[0] ?? ''
     if (!model) throw new Error(`线路 ${provider.id} 没有默认模型，调用时传 model。`)
 
-    const references = (params.referenceImages ?? []).map(absolutePath)
+    // 参考图先核对再发：手打路径最常漏分隔符（…\Downloads清新.png），能唯一修好就修，
+    // 修不了直接报「读不到 + 同目录相近文件名」，别让 ENOENT 糊用户一脸。
+    const refNotes = []
+    const references = (params.referenceImages ?? []).map(item => {
+      const resolved = resolveReadable(absolutePath(item), '参考图')
+      refNotes.push(...resolved.notes)
+      return resolved.path
+    })
     const quality = params.quality ?? provider.defaultQuality
     const size = params.size ?? provider.defaultSize
     if (size && provider.kind !== 'gemini-image' && !SIZE_RE.test(String(size))) {
@@ -292,7 +300,7 @@ export function apply(ctx, config) {
       ctx.logger?.warn?.(`[dsh-image-studio] 历史没写上：${error?.message ?? error}`)
     }
 
-    return { provider, model, files, seconds, texts: result.texts, shape, record }
+    return { provider, model, files, seconds, texts: [...refNotes, ...result.texts], shape, record }
   }
 
   /** 局部重绘的提示词：把「只改这块」写死，别让模型顺手整张重画。 */
@@ -322,9 +330,10 @@ export function apply(ctx, config) {
     const model = splitModels(params.model || provider.defaultModel)[0] ?? ''
     if (!model) throw new Error(`线路 ${provider.id} 没有默认模型，调用时传 model。`)
 
-    const source = absolutePath(String(params.source ?? ''))
-    if (!source) throw new Error('要给源图绝对路径（source）。')
-    if (!existsSync(source)) throw new Error(`源图不存在：${source}`)
+    const sourceRaw = String(params.source ?? '')
+    if (!sourceRaw.trim()) throw new Error('要给源图绝对路径（source）。')
+    const sourceResolved = resolveReadable(absolutePath(sourceRaw), '源图')
+    const source = sourceResolved.path
 
     const regions = (Array.isArray(params.regions) ? params.regions : [])
       .map(item => ({
@@ -445,6 +454,7 @@ export function apply(ctx, config) {
       shape,
       seconds,
       regions: regions.length,
+      notes: sourceResolved.notes,
       record: record ?? null,
     }
   }
@@ -770,6 +780,38 @@ export function apply(ctx, config) {
 
     if (action === 'config' && req.method === 'GET') {
       return sendJson(res, 200, publicState(await currentSettings()))
+    }
+
+    if (action === 'stat' && req.method === 'GET') {
+      // 面板填参考图时先探一下路径对不对：能唯一修好的（漏了分隔符）把修好的路径带回去，
+      // 修不了就把同目录相近文件名当候选带回去，让用户点一下就能改对。
+      const raw = String(url.searchParams.get('p') ?? '')
+      if (!raw.trim()) return sendJson(res, 400, { error: '缺 p 参数' })
+      const abs = absolutePath(raw)
+      try {
+        const resolved = resolveReadable(abs, '文件')
+        return sendJson(res, 200, {
+          ok: true,
+          exists: true,
+          path: resolved.path,
+          repaired: resolved.notes.length > 0,
+          notes: resolved.notes,
+        })
+      } catch (error) {
+        let fixed = { path: abs, notes: [] }
+        try {
+          fixed = repairPath(abs)
+        } catch {
+          /* 拆法不唯一：拿原路径给候选就行 */
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          exists: false,
+          path: fixed.path,
+          error: String(error?.message ?? error),
+          candidates: nearMatches(fixed.path),
+        })
+      }
     }
 
     if (action === 'config' && req.method === 'POST') {

@@ -96,6 +96,7 @@ window.__ModuleLoader__.load({
       const [imageSize, setImageSize] = useState('1K')
       const [count, setCount] = useState(1)
       const [refs, setRefs] = useState('')
+      const [refHints, setRefHints] = useState([])
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
       const [results, setResults] = useState([])
@@ -157,6 +158,32 @@ window.__ModuleLoader__.load({
         setError('')
         setResults([])
       }, [resetSeq])
+
+      /** 参考图路径最容易打错（漏一个 \）：失焦时先问宿主 /stat，能修的显示修好的路径，修不了给候选文件名。 */
+      const checkRefs = useCallback(async () => {
+        const list = refs.split(/\r?\n/).map(item => item.trim()).filter(Boolean).slice(0, 6)
+        if (list.length === 0) {
+          setRefHints([])
+          return
+        }
+        const out = []
+        for (const line of list) {
+          try {
+            out.push({ line, ...(await api(`/stat?p=${encodeURIComponent(line)}`)) })
+          } catch (problem) {
+            out.push({ line, exists: false, error: `路径检查失败：${String(problem?.message ?? problem)}` })
+          }
+        }
+        setRefHints(out)
+      }, [refs])
+
+      const useCandidate = useCallback((line, candidate) => {
+        setRefs(prev => prev
+          .split(/\r?\n/)
+          .map(item => item.trim() === line.trim() ? candidate : item)
+          .join('\n'))
+        setRefHints([])
+      }, [])
 
       const submit = useCallback(async () => {
         if (!prompt.trim() || busy) return
@@ -275,7 +302,18 @@ window.__ModuleLoader__.load({
                 value: refs,
                 placeholder: 'D:\\pics\\ref.png',
                 onChange: event => setRefs(event.target.value),
+                onBlur: checkRefs,
               }),
+              refHints.filter(item => item.exists === false).map(item => h('div', { key: item.line, className: 'is-error' },
+                h('span', null, item.error ?? `路径不存在：${item.line}`),
+                ' ',
+                (item.candidates ?? []).slice(0, 3).map(candidate => h('button', {
+                  key: candidate,
+                  className: 'is-btn is-mini',
+                  title: candidate,
+                  onClick: () => useCandidate(item.line, candidate),
+                }, '用这个')))),
+              refHints.filter(item => item.exists && item.repaired).map(item => h('div', { key: item.line, className: 'is-hint' }, `路径已自动补全：${item.path}`)),
             ),
           ),
           h('div', { className: 'is-row is-actions' },
@@ -309,6 +347,9 @@ window.__ModuleLoader__.load({
               h('div', { className: 'is-paths' },
                 (item.files ?? []).map(file => h('code', { key: file, className: 'is-path' }, file)),
               ),
+              (item.texts ?? []).length
+                ? h('div', { className: 'is-hint' }, (item.texts ?? []).join('；'))
+                : null,
             )),
         ),
       )
@@ -1345,6 +1386,8 @@ window.__ModuleLoader__.load({
 .is-primary{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-layer-1);border-color:transparent}
 .is-hint{font-size:11px;color:var(--dsw-alias-label-secondary)}
 .is-error{margin:10px 16px 0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 14%,transparent);color:var(--dsw-alias-state-error-primary);font-size:12px;word-break:break-all}
+.is-field .is-error{margin:6px 0 0;padding:6px 8px}
+.is-btn.is-mini{padding:2px 8px;font-size:11px;margin-left:6px}
 .is-empty{font-size:12px;color:var(--dsw-alias-label-secondary);padding:18px 0}
 .is-card{border:1px solid var(--dsw-alias-border-l2);border-radius:10px;padding:10px;margin-bottom:10px;background:var(--dsw-alias-bg-layer-2)}
 .is-card-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--dsw-alias-label-secondary);margin-bottom:8px}
