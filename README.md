@@ -122,7 +122,7 @@ image_generate provider=queqiao-gemini prompt="水彩橘猫，图里写「午睡
 | `n` | 张数（1–4），按张线性涨价 |
 | `referenceImages` | 参考图绝对路径数组，给 1 张就自动走改图 |
 | `outputDir` | 临时改落盘目录 |
-| `outputFormat` | `jpeg`（默认，落 `.jpg`）/ `png` / `webp`。**后缀永远跟真实字节走**：线路不认这个参数时按真实格式存（多半还是 `.png`）并在结果里说明，不会给假扩展名 |
+| `outputFormat` | `jpeg`（默认，落 `.jpg`）/ `png` / `webp`。**后缀永远跟真实字节走**：线路不认这个参数时，插件在本地把 PNG 压成 JPEG（jimp，质量 92）再落地；本地转不动才按真实格式存（多半还是 `.png`）并在结果里说明，不会给假扩展名 |
 | `timeoutMs` | 默认 600000，改图慢，别往下调 |
 
 ## 五、模型怎么选
@@ -146,6 +146,7 @@ image_generate provider=queqiao-gemini prompt="水彩橘猫，图里写「午睡
 6. **prompt 一次写全**：尺寸、风格、光线、构图、禁止项一次说清，少一次重抽就是省一张的钱。
 7. **多人像/商品图固定一套提示词模板**：批量套用，减少废片率。
 8. **「出高清版（参考这张）」只在定稿时按**：它拿这张图当参考图走改图接口，再把 quality 抬到 high、尺寸翻倍（Gemini 换 4K），按 token 计费比 low+1024² 贵一个量级（medium≈¥0.39/张，high 更高）；先用 low 挑构图，最后再点一次高清。结果是**同一张卡片里并排多一张**（原图右边、带「高清版」角标），原图和原记录都不动。
+9. **默认存 JPEG 省的是磁盘和传输，不是模型账单**：按 token 计费的线路，价格跟文件大小无关，所以转 JPEG 不会让这张图变便宜；省下来的是硬盘和传图的时间。实测 1254×1254 一张：PNG 1.16 MB → JPEG（质量 92）164 KB，约 1/7；质量 75 是 87 KB。要留档、要接着反复改图，就显式 `fmt=png`（反复有损压缩会叠噪声）。
 
 ## 七、可视化面板（插件栏里那个 🎨）
 
@@ -196,7 +197,8 @@ DSH 侧栏的「插件」页会把本插件当成一个 **bundle（包）** 列�
 
 ## 八、踩坑记录
 
-- **请求 `output_format=jpeg`，回来的还是 PNG 字节**（实测 `gptzzz.ai` 的 `gpt-image-2`：不报错、不 400，但字节还是 `89 50 4E 47`）。所以插件不看线路说什么，只看字节：能本地转（Electron `nativeImage`）就转成真 JPEG，转不动就按真实格式存成 `.png` 并告诉你「线路不认 output_format」。别信后缀，信 `file` 的头四个字节。
+- **请求 `output_format=jpeg`，回来的还是 PNG 字节**（实测 `gptzzz.ai` 的 `gpt-image-2`：不报错、不 400，但字节还是 `89 50 4E 47`）。所以插件不看线路说什么，只看字节：能本地转就转成真 JPEG，转不动就按真实格式存成 `.png` 并告诉你「线路不认 output_format」。别信后缀，信文件头四个字节。
+- **DSH 宿主里拿不到 Electron 的 `nativeImage`**：插件代码里 `import('electron')` 解析到一个没有 `nativeImage` 的东西，`require('electron')` 直接 `Cannot find module 'electron'`（实测 1.3.1 的提示原文就是这么写的）。所以本地转码走 **jimp**（纯 JS，跟着包一起装，没有原生二进制）：`Jimp.fromBuffer(buf)` → `image.getBuffer(JimpMime.jpeg, { quality: 92 })`。注意 jimp 1.x 没有 0.x 的 `getBufferAsync`/`quality()`，而且**不传 quality 默认压得很大**（同一张 847 KB，传 92 只有 168 KB）。
 - **`ENOENT: no such file or directory, open 'D:\...\Downloads清新粉蓝系少女.png'`**：目录和文件名之间漏了 `\`（`Downloads` + `清新….png` 粘在一起）。参考图和局部修改的源图现在都先过 `src/paths.js`：从根往下逐段核对，**只在唯一能解释的位置**补分隔符（补上会在结果里说明），拆法不唯一就报歧义、绝不瞎猜；补完还是不存在就报「参考图读不到：<路径>。同目录下相近的文件：…」而不是甩 ENOENT。面板输入框失焦也会走 `GET /stat` 提前标红并给候选。
 - **`fetch failed` / 「连不上」但 curl 能通**：DSH 在 Electron 里，主进程 `fetch` 走 Chromium 网络栈会吃系统/环境代理（本机 `HTTP_PROXY=127.0.0.1:10809` 对部分中转站规则失效）。插件现在用 `src/transport.js` 的 `node:http(s)` 直连（`agent:false`），不再受代理影响；报错里也会写「插件是直连，不走系统代理」。
 - **`Image generation is not enabled for this group` / `分组 xxx 下模型 yyy 无可用渠道`**：key 建错了分组，不是插件问题。去中转站控制台新建 key 时把分组选成「GPT 生图」/「Gemini 生图」（按次计费的模型名还要带 `-th`）。

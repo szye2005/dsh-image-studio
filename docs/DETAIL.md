@@ -313,8 +313,14 @@ DSH 的插件页不是一个「要插件自己注册」的界面，而是把 pro
 
 - `sniffFormat(bytes)`：认 PNG / JPEG / GIF / WEBP / BMP 的魔数，认不出返回 `bin`。
 - `normalizeFormat(value)`：`jpg`/`JPE`→`jpeg`，能吃掉开头的 `.`；`png`/`jpeg`/`webp` 之外返回 `null`，调用方直接抛「输出格式只认 png / jpeg / webp，收到的是 tiff」，不静默改成默认值。
-- `settleFormat(bytes, wanted)`：字节 == 要的格式就原样返回；不一致且要的是 `jpeg` 时先试 `toJpeg()` 本地转码，转成功返回 `{bytes, format:'jpeg', note:'线路返回的是 png，已在本地转成 JPEG（质量 92）'}`；转不动返回真实格式 + note「线路不认 output_format=jpeg（回来的还是 png），已按真实格式存成 .png」。
-- `toJpeg(bytes, quality = 92)`：用 **Electron 主进程自带的 `nativeImage`**（`import('electron')` → `createFromBuffer().toJPEG(92)`），不引第三方图像库；拿不到（跑在纯 Node 的 dsh CLI 里、`ELECTRON_RUN_AS_NODE` 下 `require('electron')` 只返回路径字符串）就返回 `null`，退回「按真实格式存」。动态 import 只 import 一次（`electronPromise` 缓存），失败也缓存，不重复付代价。
+- `settleFormat(bytes, wanted)`：字节 == 要的格式就原样返回；不一致且要的是 `jpeg` 时先试 `toJpeg()` 本地转码，转成功返回 `{bytes, format:'jpeg', note:'线路返回的是 png，已在本地转成 JPEG（质量 92，1.16 MB → 164 KB）'}`（体积变化写进提示，用户能直接看到省了多少）；转不动返回真实格式 + note「线路不认 output_format=jpeg（回来的还是 png），已按真实格式存成 .png；本机转码不可用：<codecStatus().why>」。
+- `codecStatus()` → `{available, via, why}`：自检和排障用，`via` 是 `nativeImage`/`jimp`/空串。
+- `toJpeg(bytes, quality = 92)`：三级编码器链，谁在用谁，全都没有返回 `null`（退回「按真实格式存」）。探测一次并缓存（失败也缓存）：
+  1. `import('electron').nativeImage`；
+  2. `createRequire(import.meta.url)('electron').nativeImage`；
+  3. **jimp**（`package.json` 里声明的依赖，纯 JS 无原生二进制）：`Jimp.fromBuffer(buf)` → `image.getBuffer(JimpMime.jpeg, { quality })`，兼容 0.x 的 `Jimp.read` + `quality()` + `getBufferAsync`。
+  实测 DSH 宿主里 1、2 都不通（`import('electron')` 拿到没有 `nativeImage` 的对象；`require('electron')` 报 `Cannot find module 'electron'`），所以实际走 jimp。jimp 1.6.1 实测（1254×1254 那张）：不传 quality 847 KB、`{quality:92}` 168 KB、75 是 87 KB —— **quality 必须显式传**，否则「转 JPEG」省不了多少。
+- 透明像素：JPEG 没有 alpha，各家编码器对透明的处理不一致（jimp 直接压黑）。所以 `toJpeg` 先 `hasAlphaChannel()` → `flattenPng()` 压到白底再编码（局部重绘和出高清的中间步就是 RGBA PNG）。实测 8×8 测试图：透明角压出来 `fbfdfeff`（白），中心红块 `ef0304ff`。
 - `extensionOf(format)`：`jpeg` 落 `.jpg`（Windows 预览和看图软件都熟）；`withExtension(target, format)` 只换尾巴，多张图先加 `-1/-2` 再换后缀。
 - 落地：`performGeneration()` 里每张图先 `itemBytes()` 再 `settleFormat()`，**先定后缀再写盘**；note 去重后进返回值的 `texts`（面板结果卡片显示）；历史 `params.outputFormat` 记**真实格式**，跟请求不一致时另记 `requestedOutputFormat`。
 - 局部重绘：中间步（`dsh-image-studio-step-*.png`）**必须 PNG**——反复改图不能叠加压缩噪声，遮罩本身也要 alpha；只有最后落地那一张走 `settleFormat()`。
