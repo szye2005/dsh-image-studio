@@ -6,6 +6,8 @@ Generate images inside DSH through a relay. GPT-image speaks the OpenAI protocol
 
 ## 1. Configure one provider
 
+The package ships with **no provider and no default model** — add one before generating anything.
+
 Open the panel with the 🎨 button at the bottom of the sidebar, then the **Providers** tab:
 
 | Field | Value |
@@ -15,7 +17,7 @@ Open the panel with the 🎨 button at the bottom of the sidebar, then the **Pro
 | key | A key from that relay's **image** group. A wrong group answers `Image generation is not enabled for this group` |
 | default model | Press **Fetch models**, tick the ones you want (several are allowed; the generate tab lists them in a dropdown) |
 
-Providers can be added and deleted freely; a deleted factory provider does not come back after a restart.
+Providers can be added and deleted freely; a deleted provider is remembered in `removedProviders` and does not come back after a restart.
 
 ## 2. Generate
 

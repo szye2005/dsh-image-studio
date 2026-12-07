@@ -66,7 +66,7 @@ DSH 侧栏的「插件」页里能找到它——点进去就是本文档（`doc
 1. **让 agent 存**（推荐，跨重启保留）：
 
    ```
-   image_config action=set provider=queqiao-gpt apiKey=sk-xxxx
+   image_config action=set provider=my-relay apiKey=sk-xxxx baseUrl=https://你的中转/v1 defaultModel=gpt-image-2.6-flare
    ```
 
    写进 `%USERPROFILE%\.dsh\image-studio\settings.json`，立刻生效。
@@ -75,23 +75,26 @@ DSH 侧栏的「插件」页里能找到它——点进去就是本文档（`doc
 
 3. **环境变量**：设 `QUEQIAO_KEY=sk-xxxx` 再重启 DSH。
 
-线路默认三条，开箱即用（`cordis.patch.yml` 里是出厂值）：
+出厂**不带线路、也不带默认模型**（`cordis.patch.yml` 里 `providers: []`），装完先加一条才能出图。`set` 碰到不存在的 id 就是新建一条，所以「加线路」和「改线路」是同一条命令：
 
-| 线路 id | 协议 | 默认模型 | 计费 |
-|---|---|---|---|
-| `queqiao-gpt` | OpenAI images（native） | `gpt-image-2.6-flare` | 按 token |
-| `queqiao-gpt-cheap` | OpenAI images（native） | `gpt-image-2.6-flare-th` | 按次，1K 约 ¥0.08 |
-| `queqiao-gemini` | Gemini native | `gemini-3-pro-image` | 按次，约 ¥0.18 |
+| 要填什么 | 说明 |
+|---|---|
+| `provider` | 线路 id，自己起（`my-relay`、`my-gemini`…） |
+| `baseUrl` | 中转站地址，带不带 `/v1` 都认 |
+| `apiKey` | 该中转站「生图分组」的 key；分组不对会报 `Image generation is not enabled for this group` |
+| `defaultModel` | 默认模型，可以逗号拼多个（面板下拉只列这几个） |
+
+面板里对应「线路」页底部的「+ 新增线路」：填 baseUrl + key →「获取模型」勾一个 → 保存。
 
 换中转站只改 baseUrl：
 
 ```
-image_config action=set provider=queqiao-gpt baseUrl=https://你的中转/v1 apiKey=sk-yyyy
+image_config action=set provider=my-relay baseUrl=https://另一个中转/v1 apiKey=sk-yyyy
 ```
 
 **baseUrl 带不带 `/v1` 都行**：写 `https://你的中转` 会自动补 `/v1` 再试，404 就退回原样再试一次；写 `https://你的中转/v1`、`https://你的中转/openai/v1`（末段是版本号）则原样使用，尾部多余斜杠会被吃掉。Gemini 线路反过来，`/v1`、`/v1beta` 都会被剥掉再拼 `/v1beta/models/X:generateContent`。
 
-看当前配置：`image_config action=show`；测通不通：`image_config action=test provider=queqiao-gpt`。
+看当前配置：`image_config action=show`；测通不通：`image_config action=test provider=my-relay`。
 
 ## 三、怎么画
 
@@ -103,7 +106,7 @@ image_generate prompt="一只戴红围巾的柴犬，扁平插画风，米白背
 image_generate prompt="换成黑色缎面吊带 + 白色毛绒外套，脸和发型不要变" referenceImages=["D:\...\ref.png"] quality=high
 
 # Nano Banana（比例 + 分辨率档，图里能写中文）
-image_generate provider=queqiao-gemini prompt="水彩橘猫，图里写「午睡」" aspectRatio=16:9 imageSize=2K
+image_generate provider=my-gemini prompt="水彩橘猫，图里写「午睡」" aspectRatio=16:9 imageSize=2K
 ```
 
 出图会存到工作区 `images/`（或你 `outputDir` 指定的地方），文件名 `img-YYYYMMDD-HHMMSS-<4位>.<fmt>`，返回值里有 `files` 绝对路径和耗时 `seconds`。
@@ -127,19 +130,21 @@ image_generate provider=queqiao-gemini prompt="水彩橘猫，图里写「午睡
 
 ## 五、模型怎么选
 
-| 模型 | 线路 | 适合 | 备注 |
+| 模型 | 协议 / 分组 | 适合 | 备注 |
 |---|---|---|---|
-| `gpt-image-2.6-flare` | queqiao-gpt | 通用、快、便宜 | 默认 |
-| `gpt-image-2.6-sunburst` | queqiao-gpt | 人像保脸、细节多 | 改图首选 |
-| `gpt-image-2` | queqiao-gpt | 最便宜的老版本 | 便宜但风格旧 |
-| `gpt-image-2.6-flare-th` 等带 `-th` | queqiao-gpt-cheap | 按次计费，1K 约 ¥0.08/张 | 只有 generations，没有 edits |
-| `gemini-3-pro-image` | queqiao-gemini | 中文文字渲染、4K、同价高分辨率 | 就是 Nano Banana Pro |
-| `gemini-nano-banana-2.1` | queqiao-gemini | 便宜的 Nano Banana | 约 ¥0.12/张 |
+| `gpt-image-2.6-flare` | OpenAI images（按 token 分组） | 通用、快、便宜 | 拿它当默认最稳 |
+| `gpt-image-2.6-sunburst` | OpenAI images（按 token 分组） | 人像保脸、细节多 | 改图首选 |
+| `gpt-image-2` | OpenAI images（按 token 分组） | 最便宜的老版本 | 便宜但风格旧 |
+| `gpt-image-2.6-flare-th` 等带 `-th` | OpenAI images（按次分组） | 按次计费，1K 约 ¥0.08/张 | 只有 generations，没有 edits |
+| `gemini-3-pro-image` | Gemini native | 中文文字渲染、4K、同价高分辨率 | 就是 Nano Banana Pro |
+| `gemini-nano-banana-2.1` | Gemini native | 便宜的 Nano Banana | 约 ¥0.12/张 |
+
+模型名以你自己中转站 `/models` 返回的为准——面板「获取模型」拉一把就知道（带 ● 的是看着能生图的）。
 
 ## 六、怎么生图便宜
 
 1. **草稿全用 `quality=low`**：1024² 约 ¥0.05/张，比 medium（约 ¥0.39）省 8 倍。构图对了再 `high` 出定稿。
-2. **要反复试就换按次线路**：`provider=queqiao-gpt-cheap`，模型名带 `-th`，¥0.08/张封顶，不按 token 跳。
+2. **要反复试就换按次线路**：另建一条按次计费的线路（模型名带 `-th`），出图时 `provider=` 指过去，¥0.08/张封顶，不按 token 跳。
 3. **Gemini 同价拿高分辨率**：`1K`/`2K`/`4K` 一个价，别在 1K 上纠结，直接 `imageSize=2K`。
 4. **别用 `n>1` 抽卡**：抽卡成本是线性的，先 low 出一张，看方向对不对。
 5. **改图比重新生成便宜**：改图只改局部，比让模型整张重画省 token 也可控；但改图很慢（low + 1024 实测约 7 分钟），提前排好队。
@@ -157,7 +162,7 @@ image_generate provider=queqiao-gemini prompt="水彩橘猫，图里写「午睡
 | **出图** | 填提示词、选线路和模型、尺寸框可以**直接填 `宽x高`**（下面有预置档可以点）、挑质量（Gemini 线路自动换成「比例 + 1K/2K/4K」档）、**格式**（默认 `jpeg` 落 `.jpg`；线路不认这个参数时按真实字节存成 `.png` 并在结果卡片上说明）、可填参考图绝对路径做改图，点「出图」直接看结果缩略图和落盘绝对路径。**模型框跟线路联动**：换线路自动切到这条线路的默认模型；线路里勾了几个，这里就**只有那几个**候选（下拉里不会冒出中转站的全量模型；从历史带回来的模型不在清单里时，会作为临时选项出现在下拉里）。线路一个模型都没配才退回自由输入。**参考图路径打错（最常见是漏了目录后面那个 `\`）会在输入框失焦时标红**，给出同目录相近文件名的「用这个」按钮；就算没点，出图时宿主也会自己把分隔符补上（结果卡片上会写「路径里少了一个分隔符，已按 … 往下找」） |
 | **历史** | 每次出图（面板出的、对话里出的都算）都在这儿：缩略图 + 提示词 + 线路/模型/尺寸/耗时。**缩略图点一下就放大**（浮层里看大图，点背景/「关闭」退出，不再跳新标签；**同一条记录有多张图时，预览里能点「‹ 上一张 / 下一张 ›」或按 ← → 左右切换**）。每条能 **局部修改**（在大图上拖出要改的区域，一块一句提示词，比如「头发改成银灰色短发」「外套换成黑色缎面」；宿主按原图尺寸造遮罩、逐块重绘，结果作为**「局部改」衍生图并排挂在原图右边**，原图不动）、**出高清版（参考这张）**（拿这张图当参考图走改图；**点之前先扫一遍所有线路的模型，名字带 2K/4K 的、或者 Gemini/Nano Banana 这类能出大图的会自动换过去，扫不到才用原线路**；quality 抬到 high、尺寸从真实像素翻倍封顶 4096，Gemini 线路换 4K 档；结果是**同一张卡片里并排多一张**，就在原图右边、带「高清版」角标，不新增记录也不覆盖原图）、**复用参数**（推回出图页）、**拿这张改图**（自动把它填成参考图）、**改提示词**、**删记录**、**删记录+图**（连磁盘文件一起删），顶上「清空记录」一次清完（只清记录，不删图） |
 | **线路** | 每条线路的 baseUrl / 协议 / 默认模型 / key 都能改（key 输入框留空 = 不改），带「保存」「测连通」「删除线路」；**「获取模型」**用当前 baseUrl + key 拉一份模型清单，勾哪个就把名字写进「默认模型」（可勾多个，会自动用逗号拼起来；带 ● 的是看着能生图的）；底部「+ 新增线路」自己填 baseUrl + key + 获取模型勾一个，就能加一条任意中转站；顶部还有默认线路、出图目录（旁边的「选择…」直接开系统的文件夹选择框挑目录，选完记得点「保存」）、设置文件位置 |
-> 删掉的出厂线路会记在 `removedProviders` 里，重启不会自己复活；想找回来就用「+ 新增线路」把 id 写成 `queqiao-gpt` 之类重新加。
+> 删掉的线路会记进 `removedProviders`，重启不会自己复活；想加回来就用「+ 新增线路」写同一个 id（同 id 再 `set` 一次会撤销那条墓碑）。
 
 面板背后是本机 HTTP 接口，只有 127.0.0.1 能访问（外网地址一律 403）：
 

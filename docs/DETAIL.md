@@ -5,7 +5,7 @@
 ```
 dsh-image-studio/
 ├─ package.json          # icon / meta / dsh.bundle.patch
-├─ cordis.patch.yml      # 出厂线路（三条）
+├─ cordis.patch.yml      # 出厂配置（providers 为空：不带线路、不带默认模型）
 ├─ client.js             # 浏览器端面板（__ModuleLoader__ 形态）
 ├─ src/
 │  ├─ index.js           # apply()：注册 image_generate、image_config、面板路由
@@ -125,7 +125,7 @@ DSH 跑在 Electron 里，主进程的全局 `fetch` 是 Chromium 网络栈，�
 
 改 patch 会让 cordis 重新 apply 插件，正在跑的请求直接断。所以运行期设置单独落一份 JSON：
 
-- 出厂值：`cordis.patch.yml` → `config.providers`
+- 出厂值：`cordis.patch.yml` → `config.providers`（出厂是空数组：不带线路、不带默认模型）
 - 覆盖值：`$DSH_HOME/image-studio/settings.json` → `state.providers`
 - 合并规则：按 `id` 对齐，`state` 里出现的字段优先；`state` 新增的 id 追加在后面
 - `image_generate` / `image_config` **每次调用都重新读**这个文件，所以改完立刻生效；插件不重启也没关系
