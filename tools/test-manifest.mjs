@@ -92,10 +92,13 @@ try {
 if (profile !== undefined) {
   const recorded = profile.dependencies?.[manifest.name]
   check('profile records the dependency', typeof recorded === 'string', String(recorded))
-  check('recorded spec is a local link', typeof recorded === 'string' && /^(link|file):/i.test(recorded), String(recorded))
+  const local = /^(link|file):/i.test(String(recorded))
+  // 两种装法都合法：开发期本地 link，或从 GitHub/npm 装的远端 spec（git+https://…、github:…、npm:…）
+  const remote = /^(github:|npm:|git\+|git@|https?:\/\/|ssh:\/\/)/i.test(String(recorded))
+  check('recorded spec is a local link or a remote spec', local || remote, String(recorded))
   const linkPath = join(profileDir, 'node_modules', manifest.name)
   check('node_modules entry exists', existsSync(linkPath))
-  if (existsSync(linkPath)) {
+  if (existsSync(linkPath) && local) {
     check('node_modules entry points at this package', realpathSync(linkPath) === realpathSync(pkgDir), realpathSync(linkPath))
   }
   check('profile selects the bundle', Array.isArray(profile.dsh?.profile?.bundles) && profile.dsh.profile.bundles.includes(manifest.name))

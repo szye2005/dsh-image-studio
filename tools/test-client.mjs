@@ -377,4 +377,7 @@ if (internals) {
   check('路径不对时给「用这个」候选按钮', source.includes('useCandidate') && source.includes('is-mini') && source.includes('candidates'))
   check('自动补全后告诉用户最终路径', source.includes('路径已自动补全'))
   check('宿主带回的说明（texts）会显示在结果卡片上', source.includes('item.texts'))
+  check('出图页有格式下拉，默认 jpeg',
+    source.includes("const FORMATS = ['jpeg', 'png', 'webp']") && source.includes("useState('jpeg')") && source.includes("'格式'"))
+  check('出图请求带上 outputFormat', source.includes('body.outputFormat = format'))
 }

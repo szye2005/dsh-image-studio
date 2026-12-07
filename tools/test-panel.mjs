@@ -262,6 +262,35 @@ const sendModel = (() => {
 check('多模型默认串只发第一个模型', sendModel === 'gpt-image-2', `实际发送 model=${sendModel || '(空)'}`)
 check('出图请求真的打到 generation 接口', Boolean(seen.find(item => item.url.includes('/images/generations'))), seen.map(item => item.url).join(','))
 check('出图成功并落盘', generated.status === 200 && JSON.parse(generated.body).ok === true, String(generated.status))
+
+/* ---------------- 输出格式：默认 jpeg，但后缀永远跟真实字节 ---------------- */
+const genBody = JSON.parse(generated.body)
+const genSent = (() => {
+  const entry = seen.find(item => item.url.includes('/images/generations'))
+  try {
+    return JSON.parse(entry.body)
+  } catch {
+    return {}
+  }
+})()
+check('不传格式就请求 jpeg（body 带 output_format=jpeg）', genSent.output_format === 'jpeg', JSON.stringify(genSent).slice(0, 140))
+check('线路嘴上答应 jpeg、回的却是 PNG 字节 → 老老实实存成 .png',
+  String(genBody.files?.[0] ?? '').endsWith('.png'), String(genBody.files?.[0]))
+check('并且把「线路不认 output_format」讲给用户',
+  (genBody.texts ?? []).some(text => text.includes('output_format')), JSON.stringify(genBody.texts))
+check('历史里记真实格式 + 用户原本要什么',
+  genBody.record?.params?.outputFormat === 'png' && genBody.record?.params?.requestedOutputFormat === 'jpeg',
+  JSON.stringify({ got: genBody.record?.params?.outputFormat, want: genBody.record?.params?.requestedOutputFormat }))
+
+const pngGen = await call('POST', '/_dsh-image-studio/generate', { provider: 'queqiao-gpt', prompt: '明确要 png', outputFormat: 'png', quality: 'low' })
+const pngBody = JSON.parse(pngGen.body)
+check('明确要 png 就存 .png', pngBody.ok === true && String(pngBody.files?.[0] ?? '').endsWith('.png'), String(pngBody.files?.[0]))
+check('明确要 png 时不多嘴', !(pngBody.texts ?? []).some(text => text.includes('output_format')), JSON.stringify(pngBody.texts))
+
+const badFormat = await call('POST', '/_dsh-image-studio/generate', { provider: 'queqiao-gpt', prompt: '格式乱写', outputFormat: 'tiff' })
+check('格式写错直接报错，不静默改成 jpeg',
+  String(JSON.parse(badFormat.body)?.error ?? '').includes('只认 png / jpeg / webp'),
+  String(JSON.parse(badFormat.body)?.error ?? '').slice(0, 50))
 genRelay.close()
 
 /* ---------------- 参考图路径：漏分隔符要能修，修不了要给候选 ---------------- */
@@ -326,5 +355,16 @@ const hopelessBody = JSON.parse(hopeless.body)
 check('参考图真不存在时报人话（不是 ENOENT）',
   hopeless.status === 500 && hopelessBody.error.includes('参考图读不到') && !hopelessBody.error.includes('ENOENT'),
   String(hopelessBody.error).slice(0, 60))
+
+/* ---------------- 格式工具单测（src/formats.js） ---------------- */
+const { normalizeFormat, sniffFormat, extensionOf, withExtension } = await import('../src/formats.js')
+check('jpg / JPEG / .png 都能归一，tiff 认不出来',
+  normalizeFormat('jpg') === 'jpeg' && normalizeFormat('JPEG') === 'jpeg' && normalizeFormat('.png') === 'png' && normalizeFormat('tiff') === null)
+check('嗅探认得出 PNG / JPEG / WEBP 字节',
+  sniffFormat(Buffer.from(PNG_1PX, 'base64')) === 'png'
+  && sniffFormat(Buffer.from([0xff, 0xd8, 0xff, 0xe0])) === 'jpeg'
+  && sniffFormat(Buffer.from('RIFF\x00\x00\x00\x00WEBPVP8 ', 'latin1')) === 'webp')
+check('jpeg 落盘用 .jpg，换后缀只换尾巴',
+  extensionOf('jpeg') === 'jpg' && withExtension('C:\\a\\img.png', 'jpeg') === 'C:\\a\\img.jpg')
 
 console.log(routes.size === 1 && registered.size === 2 ? 'ALL GOOD' : 'CHECK MANUALLY')

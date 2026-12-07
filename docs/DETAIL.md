@@ -157,7 +157,7 @@ export function openaiRoots(baseUrl) {
 
 ### openai-images
 
-- 文生图：`POST {baseUrl}/images/generations`，JSON `{ model, prompt, n, size, quality, output_format? }`，`Authorization: Bearer <key>`
+- 文生图：`POST {baseUrl}/images/generations`，JSON `{ model, prompt, n, size, quality, output_format }`（`output_format` 现在默认发 `jpeg`），`Authorization: Bearer <key>`
 - 改图：`POST {baseUrl}/images/edits`，multipart：
   - `model`、`prompt`、`n`、`size`、`quality`、`output_format`
   - 图：1 张用字段名 `image`，多张用 `image[]`（每张一个 part，`filename` 带扩展名，`Content-Type` 按扩展名推断）
@@ -302,6 +302,24 @@ DSH 的插件页不是一个「要插件自己注册」的界面，而是把 pro
 - 接入点：`performGeneration()` 的 `referenceImages` 每条都过它，notes 汇总进返回值的 `texts`（面板结果卡片会显示），**历史记录里存的是修好后的路径**；`performInpaint()` 的 `source` 同样过它，notes 走返回值的 `notes` 字段。
 - 面板：参考图输入框 `onBlur` → `GET /_dsh-image-studio/stat?p=`。`exists:false` 的行标红 + 给候选的「用这个」按钮（点了把那一行换成候选路径）；`exists:true && repaired:true` 的行提示「路径已自动补全：<最终路径>」。
 - 自检：`tools/test-panel.mjs` 6 项（`/stat` 补分隔符、`/stat` 给候选、出图自动修好并真的打到 `/images/edits`、notes 回给用户、历史存修好的路径、真不存在时报人话且不含 ENOENT）；`tools/test-client.mjs` 4 项源码断言（`onBlur: checkRefs`、`/stat?p=`、`useCandidate`/`is-mini`、结果卡片渲染 `item.texts`）。
+
+## 输出格式：默认 JPEG，但后缀永远跟字节（src/formats.js）
+
+用户要「生成图片还是以 JPEG 为主」——照片类图 PNG 一张 1.9MB 上下，JPEG 几百 KB，看图、传图、存盘都省事。但线路那边有个坑：
+
+- 实测 `gptzzz.ai` 的 `gpt-image-2`：请求里带 `output_format: "jpeg"`，**不报错也不 400**，`/images/generations` 和 `/images/edits` 都照样 200，可回来的字节还是 `89 50 4E 47`（PNG）。照请求的格式起名就会得到一堆后缀 `.jpeg`、内容 PNG 的文件——浏览器会 sniff 所以看着正常，任何按后缀办事的下游（看图软件、`file`、上传白名单、体积统计）都会踩空。
+
+所以规则是：**线路说什么不算，字节说了算**。
+
+- `sniffFormat(bytes)`：认 PNG / JPEG / GIF / WEBP / BMP 的魔数，认不出返回 `bin`。
+- `normalizeFormat(value)`：`jpg`/`JPE`→`jpeg`，能吃掉开头的 `.`；`png`/`jpeg`/`webp` 之外返回 `null`，调用方直接抛「输出格式只认 png / jpeg / webp，收到的是 tiff」，不静默改成默认值。
+- `settleFormat(bytes, wanted)`：字节 == 要的格式就原样返回；不一致且要的是 `jpeg` 时先试 `toJpeg()` 本地转码，转成功返回 `{bytes, format:'jpeg', note:'线路返回的是 png，已在本地转成 JPEG（质量 92）'}`；转不动返回真实格式 + note「线路不认 output_format=jpeg（回来的还是 png），已按真实格式存成 .png」。
+- `toJpeg(bytes, quality = 92)`：用 **Electron 主进程自带的 `nativeImage`**（`import('electron')` → `createFromBuffer().toJPEG(92)`），不引第三方图像库；拿不到（跑在纯 Node 的 dsh CLI 里、`ELECTRON_RUN_AS_NODE` 下 `require('electron')` 只返回路径字符串）就返回 `null`，退回「按真实格式存」。动态 import 只 import 一次（`electronPromise` 缓存），失败也缓存，不重复付代价。
+- `extensionOf(format)`：`jpeg` 落 `.jpg`（Windows 预览和看图软件都熟）；`withExtension(target, format)` 只换尾巴，多张图先加 `-1/-2` 再换后缀。
+- 落地：`performGeneration()` 里每张图先 `itemBytes()` 再 `settleFormat()`，**先定后缀再写盘**；note 去重后进返回值的 `texts`（面板结果卡片显示）；历史 `params.outputFormat` 记**真实格式**，跟请求不一致时另记 `requestedOutputFormat`。
+- 局部重绘：中间步（`dsh-image-studio-step-*.png`）**必须 PNG**——反复改图不能叠加压缩噪声，遮罩本身也要 alpha；只有最后落地那一张走 `settleFormat()`。
+- 自检：`tools/test-panel.mjs` 新增 6 项（不传格式时 body 带 `output_format=jpeg`；假线路回 PNG 时存成 `.png` 并给说明；历史记 `outputFormat=png` + `requestedOutputFormat=jpeg`；明确要 `png` 时存 `.png` 且不多嘴；`tiff` 直接报错；`normalizeFormat`/`sniffFormat`/`extensionOf`/`withExtension` 单测）；`tools/test-client.mjs` 新增 2 项（出图页有格式下拉且默认 `jpeg`、请求带 `body.outputFormat = format`）。
+
 
 
 

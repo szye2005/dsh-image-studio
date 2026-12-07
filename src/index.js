@@ -15,6 +15,7 @@ import { dirname, extname, isAbsolute, join, resolve, sep as SEP } from 'node:pa
 import { defineTool } from './runtime.js'
 import { generateGemini, generateOpenAI, listModels, ProviderError } from './providers.js'
 import { imageDimensions } from './image-size.js'
+import { extensionOf, normalizeFormat, settleFormat, sniffFormat, withExtension } from './formats.js'
 import { autoPickHighRes } from './highres.js'
 import { buildMaskPng, coverage } from './mask.js'
 import { flattenPng } from './png.js'
@@ -147,21 +148,26 @@ function pickProvider(providers, requestedId, defaultId) {
   return providers[0]
 }
 
-async function writeItem(item, target) {
-  let bytes
-  if (item.base64) bytes = Buffer.from(item.base64, 'base64')
-  else if (item.url) {
+async function itemBytes(item) {
+  if (item.base64) return Buffer.from(item.base64, 'base64')
+  if (item.url) {
     const response = await requestBuffer(item.url, { timeoutMs: 300000 })
     if (response.status < 200 || response.status >= 300) {
       throw new ProviderError(`图片 URL 下载失败 HTTP ${response.status}`, { url: item.url })
     }
-    bytes = response.buffer
-  } else {
-    throw new ProviderError('返回里既没有 b64_json 也没有 url')
+    return response.buffer
   }
+  throw new ProviderError('返回里既没有 b64_json 也没有 url')
+}
+
+async function writeBytes(target, bytes) {
   await mkdir(join(target, '..'), { recursive: true })
   await writeFile(target, bytes)
   return bytes
+}
+
+async function writeItem(item, target) {
+  return writeBytes(target, await itemBytes(item))
 }
 
 export function apply(ctx, config) {
@@ -207,7 +213,15 @@ export function apply(ctx, config) {
     // 面板里可能敲成 1024×1536（中文全角乘号），发出去前统一成 x
     const outSize = size ? String(size).trim().replace(/×/g, 'x').replace(/\s+/g, '') : size
     const n = Math.min(Math.max(Number(params.n ?? 1) || 1, 1), 4)
-    const outputFormat = params.outputFormat ?? 'png'
+    // 默认 JPEG：照片类图 PNG 动辄 2MB，JPEG 几百 KB，看图和存盘都省事。
+    // 但**最终以字节为准**（见 src/formats.js）：线路不认 output_format 时不会挂羊头卖狗肉。
+    const requestedFormat = params.outputFormat == null || String(params.outputFormat).trim() === ''
+      ? 'jpeg'
+      : normalizeFormat(params.outputFormat)
+    if (!requestedFormat) {
+      throw new Error(`输出格式只认 png / jpeg / webp，收到的是 ${params.outputFormat}`)
+    }
+    const outputFormat = requestedFormat
     const startedAt = Date.now()
 
     const runner = provider.kind === 'gemini-image' ? generateGemini : generateOpenAI
@@ -227,16 +241,23 @@ export function apply(ctx, config) {
     const baseDir = params.outPath
       ? absolutePath(params.outPath)
       : join(settings.outputDir ? absolutePath(settings.outputDir) : join(workspaceDir(), DEFAULT_OUTPUT_DIR),
-        `img-${stamp()}-${randomTag()}.${outputFormat}`)
+        `img-${stamp()}-${randomTag()}.${extensionOf(outputFormat)}`)
 
     const files = []
     const buffers = []
+    const formatNotes = []
+    let actualFormat = outputFormat
     for (let index = 0; index < result.items.length; index += 1) {
       const item = result.items[index]
-      const target = result.items.length === 1
-        ? baseDir
-        : baseDir.replace(/(\.[a-z0-9]+)$/i, `-${index + 1}$1`)
-      buffers.push(await writeItem(item, target))
+      // 先看字节再定后缀：线路答应 jpeg 却回 PNG 字节时，宁可存成 .png 也不给假后缀
+      const settled = await settleFormat(await itemBytes(item), outputFormat)
+      actualFormat = settled.format
+      if (settled.note && !formatNotes.includes(settled.note)) formatNotes.push(settled.note)
+      const target = withExtension(
+        result.items.length === 1 ? baseDir : baseDir.replace(/(\.[a-z0-9]+)$/i, `-${index + 1}$1`),
+        settled.format,
+      )
+      buffers.push(await writeBytes(target, settled.bytes))
       files.push(target)
       generated.add(target)
     }
@@ -277,7 +298,8 @@ export function apply(ctx, config) {
         aspectRatio: params.aspectRatio ?? '',
         imageSize: params.imageSize ?? '',
         n,
-        outputFormat,
+        outputFormat: actualFormat,
+        requestedOutputFormat: outputFormat === actualFormat ? undefined : outputFormat,
         referenceImages: references,
       },
       source: params.source ?? 'tool',
@@ -300,7 +322,7 @@ export function apply(ctx, config) {
       ctx.logger?.warn?.(`[dsh-image-studio] 历史没写上：${error?.message ?? error}`)
     }
 
-    return { provider, model, files, seconds, texts: [...refNotes, ...result.texts], shape, record }
+    return { provider, model, files, seconds, texts: [...refNotes, ...formatNotes, ...result.texts], shape, record }
   }
 
   /** 局部重绘的提示词：把「只改这块」写死，别让模型顺手整张重画。 */
@@ -360,6 +382,7 @@ export function apply(ctx, config) {
     const tag = `${stamp()}-${randomTag()}`
     const masks = []
     const scratch = []
+    const formatNotes = []
     const startedAt = Date.now()
     const runner = gemini ? generateGemini : generateOpenAI
     let working = sourceBuffer
@@ -398,8 +421,14 @@ export function apply(ctx, config) {
 
     if (!lastBytes) throw new Error('没有拿到结果图')
 
+    // 中间步必须无损（PNG，反复改图不能叠加压缩噪声），最后落地按用户要的格式（默认 JPEG）
+    const wantedFormat = normalizeFormat(params.outputFormat ?? 'jpeg') ?? 'jpeg'
+    const settled = await settleFormat(lastBytes, wantedFormat)
+    lastBytes = settled.bytes
+    if (settled.note) formatNotes.push(settled.note)
+
     const targetDir = settings.outputDir ? absolutePath(settings.outputDir) : join(workspaceDir(), DEFAULT_OUTPUT_DIR)
-    const target = join(targetDir, `img-${stamp()}-${randomTag()}.png`)
+    const target = join(targetDir, `img-${stamp()}-${randomTag()}.${extensionOf(settled.format)}`)
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, lastBytes)
     generated.add(target)
@@ -421,7 +450,7 @@ export function apply(ctx, config) {
         masks,
         source,
         quality,
-        outputFormat: 'png',
+        outputFormat: settled.format,
         coverage: coverage(regions, dims.width, dims.height),
       },
       source: params.sourceKind ?? 'panel',
@@ -454,7 +483,7 @@ export function apply(ctx, config) {
       shape,
       seconds,
       regions: regions.length,
-      notes: sourceResolved.notes,
+      notes: [...sourceResolved.notes, ...formatNotes],
       record: record ?? null,
     }
   }
@@ -523,7 +552,7 @@ export function apply(ctx, config) {
       imageSize: { type: 'string', enum: ['1K', '2K', '4K'], description: 'Gemini 线路分辨率档位。同价，直接给 2K 通常最划算。' },
       referenceImages: { type: 'array', items: { type: 'string' }, description: '参考图绝对路径（1-16 张）。非空即走改图；改人脸时建议只放 1 张正脸原图。' },
       outPath: { type: 'string', description: '指定输出文件路径（可相对工作区）。省略则由 outputDir 自动命名。' },
-      outputFormat: { type: 'string', enum: ['png', 'jpeg', 'webp'], description: '输出格式，默认 png。' },
+      outputFormat: { type: 'string', enum: ['png', 'jpeg', 'webp'], description: '输出格式，默认 jpeg（jpg）。线路不认这个参数时，插件按返回的真实字节定后缀，不会给假扩展名。' },
     },
     output: {
       schema: {

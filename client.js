@@ -83,6 +83,8 @@ window.__ModuleLoader__.load({
       '2048x1152', '1152x2048', '3840x2160', 'auto',
     ]
     const QUALITIES = ['low', 'medium', 'high']
+    // 默认 JPEG：照片类图 PNG 动辄 2MB，JPEG 几百 KB。线路不认时宿主会按真实字节定后缀。
+    const FORMATS = ['jpeg', 'png', 'webp']
     const RATIOS = ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9']
 
     /* ---------------- 出图页 ---------------- */
@@ -95,6 +97,7 @@ window.__ModuleLoader__.load({
       const [ratio, setRatio] = useState('1:1')
       const [imageSize, setImageSize] = useState('1K')
       const [count, setCount] = useState(1)
+      const [format, setFormat] = useState('jpeg')
       const [refs, setRefs] = useState('')
       const [refHints, setRefHints] = useState([])
       const [busy, setBusy] = useState(false)
@@ -198,6 +201,7 @@ window.__ModuleLoader__.load({
             body.size = size
             body.quality = quality
           }
+          body.outputFormat = format
           const list = refs.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
           if (list.length > 0) body.referenceImages = list
           const data = await api('/generate', { method: 'POST', body: JSON.stringify(body) })
@@ -210,7 +214,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [prompt, busy, current?.id, model, modelValue, count, isGemini, ratio, imageSize, size, quality, refs])
+      }, [prompt, busy, current?.id, model, modelValue, count, isGemini, ratio, imageSize, size, quality, format, refs])
 
       return h('div', { className: 'is-pane' },
         h('div', { className: 'is-col' },
@@ -293,6 +297,11 @@ window.__ModuleLoader__.load({
                 value: count,
                 onChange: event => setCount(Math.min(4, Math.max(1, Number(event.target.value) || 1))),
               }),
+            ),
+            h('div', { className: 'is-field is-narrow' },
+              h('label', { className: 'is-label' }, '格式'),
+              h('select', { className: 'is-input', value: format, onChange: event => setFormat(event.target.value) },
+                FORMATS.map(item => h('option', { key: item, value: item }, item))),
             ),
             h('div', { className: 'is-field is-grow' },
               h('label', { className: 'is-label' }, '参考图（绝对路径，一行一张；填了就改图）'),

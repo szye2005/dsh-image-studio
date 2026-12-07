@@ -1,6 +1,6 @@
 {
   "name": "dsh-image-studio",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "GPT-image / Gemini Nano Banana 生图与改图工具：在 DSH 里直接画图，随时切换中转站、线路与模型",
   "type": "module",
   "main": "src/index.js",
@@ -54,7 +54,7 @@
     "url": "https://github.com/szye2005/dsh-image-studio/issues"
   },
   "scripts": {
-    "check": "node --check src/index.js && node --check src/providers.js && node --check src/transport.js && node --check src/settings.js && node --check src/history.js && node --check src/image-size.js && node --check src/highres.js && node --check src/mask.js && node --check src/png.js && node --check client.js",
+    "check": "node --check src/index.js && node --check src/providers.js && node --check src/transport.js && node --check src/settings.js && node --check src/history.js && node --check src/image-size.js && node --check src/formats.js && node --check src/highres.js && node --check src/mask.js && node --check src/png.js && node --check client.js",
     "test": "node tools/test-panel.mjs && node tools/test-client.mjs && node tools/test-manifest.mjs && node tools/test-image-size.mjs && node tools/test-highres.mjs && node tools/test-mask.mjs"
   },
   "license": "MIT"
