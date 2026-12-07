@@ -6,6 +6,7 @@
  * 后缀 .jpg、内容却是 PNG 的文件（浏览器能显示，但任何按后缀办事的下游都会踩坑）。
  * 所以这里以字节为准：后缀永远和真实格式一致。
  */
+import { createRequire } from 'node:module'
 
 const SIGNATURES = [
   { format: 'png', test: bytes => bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 },
@@ -46,23 +47,62 @@ export function withExtension(target, format) {
 let electronPromise
 
 /**
- * 本地 PNG → JPEG：用 Electron 主进程自带的 nativeImage，不引第三方依赖。
- * 拿不到（跑在纯 Node 的 dsh CLI 里、或 Electron 版本不对）就返回 null，
- * 调用方退回「按真实格式存」。
+ * 拿 Electron 的 nativeImage（主进程自带的图像编解码）。两条路都试：
+ * ESM 的 `import('electron')` 在打包器/自定义 loader 下可能解析不到，
+ * `createRequire()` 走 CJS 解析，Electron 主进程里通常更稳。
+ * 返回 `{ nativeImage, why }`，`why` 是没拿到时的原因（拿去写进提示，别让用户猜）。
  */
+async function loadNativeImage() {
+  const attempts = []
+  try {
+    const mod = await import('electron')
+    const image = mod?.nativeImage ?? mod?.default?.nativeImage
+    if (image) return { nativeImage: image, why: '' }
+    attempts.push(typeof mod === 'string' ? 'import 只拿到路径字符串' : 'import 里没有 nativeImage')
+  } catch (error) {
+    attempts.push(`import 失败：${String(error?.message ?? error).slice(0, 60)}`)
+  }
+  try {
+    const mod = createRequire(import.meta.url)('electron')
+    if (mod?.nativeImage) return { nativeImage: mod.nativeImage, why: '' }
+    attempts.push(typeof mod === 'string' ? 'require 只拿到路径字符串' : 'require 里没有 nativeImage')
+  } catch (error) {
+    attempts.push(`require 失败：${String(error?.message ?? error).slice(0, 60)}`)
+  }
+  return { nativeImage: null, why: attempts.join('；') }
+}
+
+/**
+ * 本地 PNG → JPEG：用 Electron 主进程自带的 nativeImage，不引第三方依赖。
+ * 拿不到（跑在纯 Node 的 dsh CLI 里、或 loader 解析不到 electron）就返回 null，
+ * 调用方退回「按真实格式存」。探测结果只算一次，失败也缓存。
+ */
+let codec
 export async function toJpeg(bytes, quality = 92) {
   try {
-    electronPromise ??= import('electron').catch(() => null)
-    const electron = await electronPromise
-    const nativeImage = electron?.nativeImage ?? electron?.default?.nativeImage
-    if (!nativeImage) return null
-    const image = nativeImage.createFromBuffer(Buffer.from(bytes))
-    if (!image || image.isEmpty()) return null
+    codec ??= await loadNativeImage()
+    if (!codec.nativeImage) return null
+    const image = codec.nativeImage.createFromBuffer(Buffer.from(bytes))
+    if (!image || image.isEmpty()) {
+      codec.why = 'nativeImage 解不开这张图'
+      return null
+    }
     const encoded = image.toJPEG(quality)
-    return encoded && encoded.length ? Buffer.from(encoded) : null
-  } catch {
+    if (!encoded || !encoded.length) {
+      codec.why = 'nativeImage.toJPEG 返回空'
+      return null
+    }
+    return Buffer.from(encoded)
+  } catch (error) {
+    codec = { nativeImage: null, why: `转码异常：${String(error?.message ?? error).slice(0, 80)}` }
     return null
   }
+}
+
+/** 转码能力（自检和排障用）：`{ available, why }`。 */
+export async function codecStatus() {
+  codec ??= await loadNativeImage()
+  return { available: Boolean(codec.nativeImage), why: codec.why }
 }
 
 /**
@@ -77,6 +117,9 @@ export async function settleFormat(bytes, wanted) {
     if (converted) {
       return { bytes: converted, format: 'jpeg', note: `线路返回的是 ${real}，已在本地转成 JPEG（质量 92）` }
     }
+    const status = await codecStatus()
+    const why = status.available ? '' : `；本机转码不可用：${status.why || '未知原因'}`
+    return { bytes, format: real, note: `线路不认 output_format=${wanted}（回来的还是 ${real}），已按真实格式存成 .${extensionOf(real)}${why}` }
   }
   return { bytes, format: real, note: `线路不认 output_format=${wanted}（回来的还是 ${real}），已按真实格式存成 .${extensionOf(real)}` }
 }
