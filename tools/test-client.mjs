@@ -108,6 +108,32 @@ try {
 const internals = globalThis.window.__dshImageStudio
 check('暴露了自检入口', Boolean(internals))
 
+// cordis 的 service 是声明式依赖：inject 里没列 'layout'，访问 ctx.layout 直接抛错；
+// main 的 inject 一抛，宿主对这个 entry 就什么都渲染不出来（中栏一片空白）。
+check('声明了 layout 依赖', Array.isArray(exported.inject) && exported.inject.includes('layout'), JSON.stringify(exported.inject))
+const mainInject = page?.options.inject
+check('main 注册带了 inject face', typeof mainInject === 'function')
+if (typeof mainInject === 'function') {
+  const panelInfo = { subscribe: () => () => {}, getSnapshot: () => ({ activePanelId: 'image-studio' }) }
+  fakeCtx.layout = { panelInfo }
+  check('main inject 交出 panelInfo', mainInject()?.panelInfo === panelInfo)
+  // 拿不到服务时必须降级，不能把整个面板炸掉
+  Object.defineProperty(fakeCtx, 'layout', { configurable: true, get() { throw new Error('missing dependency: layout') } })
+  let degraded
+  try {
+    degraded = mainInject()
+    check('layout 缺失时降级而不是抛错', true)
+  } catch (error) {
+    check('layout 缺失时降级而不是抛错', false, error.message)
+  }
+  check('降级时 panelInfo 为空并记下原因',
+    degraded?.panelInfo === undefined && internals?.layoutError === 'missing dependency: layout', String(internals?.layoutError))
+  delete fakeCtx.layout
+  fakeCtx.layout = { panelInfo }
+  mainInject()
+  check('服务回来后 layoutError 清空', internals?.layoutError === null, String(internals?.layoutError))
+}
+
 const fakeConfig = {
   defaultProvider: 'queqiao-gpt',
   outputDir: '',

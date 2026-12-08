@@ -1587,9 +1587,13 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // ctx.layout 是 cordis 的声明式依赖：没在 inject 里列出来，访问 ctx.layout 会直接抛错
+    // （宿主对 main 这个 entry 的 inject 求值失败 → 中栏一片空白）。
+    let layoutError = null
+
     return {
       name: 'dsh-image-studio',
-      inject: ['slots'],
+      inject: ['slots', 'layout'],
       apply(ctx) {
         // 自检脚本（tools/test-client.mjs）用它把各页面单独渲染一遍，正常运行不读这个字段
         if (typeof window !== 'undefined') {
@@ -1601,6 +1605,8 @@ window.__ModuleLoader__.load({
             StudioPage, ImageStage, GenerateForm, HistoryList, HistoryCard, ConfigPane,
             ProviderCard, NewProviderForm, ModelList, InpaintEditor, LightboxLayer, InpaintLayer, FloatLayer, FloatButton, PanelIcon,
             splitModels, bumpSize, highSpec, ratioFromSize,
+            // 自检用：main 面板的 inject 求值失败时，这里能看到原因（正常为 null）
+            get layoutError() { return layoutError },
           }
         }
         const style = document.createElement('style')
@@ -1724,7 +1730,17 @@ html[data-platform='darwin'] .is-page{padding-top:var(--dsh-frame-top-clearance,
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: PANEL_ID,
-          inject: () => ({ panelInfo: ctx.layout?.panelInfo }),
+          // 这个 inject 求值一旦抛错，宿主对这个 entry 就什么都渲染不出来（中栏空白），
+          // 所以拿不到 layout 服务时降级返回，不往外抛。
+          inject: () => {
+            try {
+              layoutError = null
+              return { panelInfo: ctx.layout.panelInfo }
+            } catch (error) {
+              layoutError = String(error?.message ?? error)
+              return { panelInfo: undefined }
+            }
+          },
         }, StudioPage))
 
         // 侧栏入口：按钮/文字/选中态/点击都由侧栏负责，这里只交图标。
