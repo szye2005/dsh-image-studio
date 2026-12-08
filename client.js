@@ -34,8 +34,6 @@ window.__ModuleLoader__.load({
     // 两个浮层：放大预览 / 局部修改。
     const lightbox = makeStore({ value: null })
     const inpaint = makeStore({ value: null })
-    // 次要入口：把整个工作室开在浮层里（会话在背后不卸载，一键就能回去）。
-    const float = makeStore({ value: false })
     // 设置也提到模块级：浮层（局部修改要线路下拉）不在主面板树里，拿不到 StudioPage 的 state。
     const configStore = makeStore({ value: null })
 
@@ -75,12 +73,6 @@ window.__ModuleLoader__.load({
       stage.notify()
       history.toast = ''
       history.notify()
-    }
-
-    /** 浮层入口：开/关「工作室浮层」。 */
-    function openFloat(on) {
-      float.value = on
-      float.notify()
     }
 
     /* ---------------- 右栏：当前图 ---------------- */
@@ -1194,7 +1186,7 @@ window.__ModuleLoader__.load({
       { id: 'config', label: '线路' },
     ]
 
-    function StudioPage({ panelInfo, floating }) {
+    function StudioPage({ panelInfo }) {
       const section = useStoreValue(() => store.section)
       const [config, setConfig] = useState(null)
       const [error, setError] = useState('')
@@ -1212,14 +1204,12 @@ window.__ModuleLoader__.load({
       }, [])
 
       // 挂载＝进入面板：清掉上一次的临时状态，再把设置读进来。
-      // 浮层那份（floating）不清、卸载也不动 open：它跟主面板共用同一份 store，
-      // 清掉会把背后那半边的状态一起抹了。
       useEffect(() => {
         store.open = true
-        if (!floating) resetTransient()
+        resetTransient()
         void reload()
-        return () => { if (!floating) store.open = false }
-      }, [reload, floating])
+        return () => { store.open = false }
+      }, [reload])
 
       // 宿主把面板切走（点「会话」或别的面板）时也当一次「离开」，两边状态都不留。
       useEffect(() => {
@@ -1272,53 +1262,6 @@ window.__ModuleLoader__.load({
     }
 
     /* ---------------- 浮层：放大预览 ---------------- */
-    /* ---------------- 次要入口：工作室浮层 ---------------- */
-    /**
-     * 把整个工作室开在浮层里。主入口是侧栏那个面板（切走会把会话换掉），
-     * 想要「会话还在背后、一键就回去」就用这个——两份共用同一批 store，
-     * 所以浮层里出的图、选中的图，主面板那边也看得见。
-     */
-    function FloatLayer() {
-      const open = useSignal(float, () => float.value)
-
-      useEffect(() => {
-        if (!open) return
-        const onKey = event => {
-          if (event.key !== 'Escape') return
-          event.stopPropagation()
-          openFloat(false)
-        }
-        window.addEventListener('keydown', onKey, true)
-        return () => window.removeEventListener('keydown', onKey, true)
-      }, [open])
-
-      if (!open) return null
-      return h('div', {
-        className: 'is-float',
-        onClick: () => openFloat(false),
-        title: '点外面收起',
-      },
-        h('div', { className: 'is-float-card', onClick: event => event.stopPropagation() },
-          h('div', { className: 'is-float-head' },
-            h('span', { className: 'is-float-title' }, '生图工作室'),
-            h('span', { className: 'is-float-hint' }, 'Esc / 点外面收起；会话留在背后，没被换掉'),
-            h('button', { className: 'is-btn is-primary', onClick: () => openFloat(false) }, '收起'),
-          ),
-          h(StudioPage, { floating: true }),
-        ),
-      )
-    }
-
-    /** 侧栏底部的次要入口按钮（主入口在 sidebar.panellist，那个由宿主画外壳）。 */
-    function FloatButton() {
-      const open = useSignal(float, () => float.value)
-      return h('button', {
-        className: open ? 'is-float-btn is-float-btn-on' : 'is-float-btn',
-        title: '生图工作室（浮层）：会话留在背后，一键收起',
-        onClick: () => openFloat(!float.value),
-      }, '🎨')
-    }
-
     function LightboxLayer() {
       const value = useSignal(lightbox, () => lightbox.value)
 
@@ -1598,12 +1541,12 @@ window.__ModuleLoader__.load({
         // 自检脚本（tools/test-client.mjs）用它把各页面单独渲染一遍，正常运行不读这个字段
         if (typeof window !== 'undefined') {
           window.__dshImageStudio = {
-            store, stage, history, lightbox, inpaint, configStore, float, PANEL_ID,
-            setSection, pushSeed, resetTransient, setFocus, stepFocus, pushResult, reuseRecord, openFloat,
+            store, stage, history, lightbox, inpaint, configStore, PANEL_ID,
+            setSection, pushSeed, resetTransient, setFocus, stepFocus, pushResult, reuseRecord,
             openLightbox, closeLightbox, stepLightbox, openInpaint, closeInpaint,
             loadHistory, mutateHistory, upscaleHistory, focusHistory, imagesOf,
             StudioPage, ImageStage, GenerateForm, HistoryList, HistoryCard, ConfigPane,
-            ProviderCard, NewProviderForm, ModelList, InpaintEditor, LightboxLayer, InpaintLayer, FloatLayer, FloatButton, PanelIcon,
+            ProviderCard, NewProviderForm, ModelList, InpaintEditor, LightboxLayer, InpaintLayer, PanelIcon,
             splitModels, bumpSize, highSpec, ratioFromSize,
             // 自检用：main 面板的 inject 求值失败时，这里能看到原因（正常为 null）
             get layoutError() { return layoutError },
@@ -1616,16 +1559,6 @@ window.__ModuleLoader__.load({
 .is-page{display:grid;grid-template-columns:minmax(250px,300px) minmax(0,1fr);height:100%;min-height:0;box-sizing:border-box;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;overflow:hidden;color:var(--dsw-alias-label-primary)}
 html[data-platform='darwin'] .is-page{padding-top:var(--dsh-frame-top-clearance,0px)}
 @container (max-width: 760px){.is-page{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}}
-.is-float{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(0,0,0,.55)}
-.is-float-card{width:min(1180px,100%);max-height:calc(100vh - 40px);display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);overflow:hidden}
-.is-float-head{display:flex;align-items:center;gap:10px;flex:0 0 auto}
-.is-float-title{font-weight:600}
-.is-float-hint{flex:1;min-width:0;font-size:12px;color:var(--dsw-alias-label-secondary)}
-.is-float-card .is-page-shell{flex:1;min-height:0}
-.is-float-card .is-page{border:none;border-radius:10px}
-.is-float-btn{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:inherit;cursor:pointer;font-size:14px;line-height:1}
-.is-float-btn:hover{background:var(--dsw-alias-bg-layer-2)}
-.is-float-btn-on{background:var(--dsw-alias-accent-bg)}
 .is-nav{display:flex;flex-direction:column;min-height:0;min-width:0;border-right:0.5px solid var(--dsw-alias-border-l3);overflow:hidden}
 .is-nav-menu{display:flex;flex-direction:column;gap:2px;padding:10px 8px 8px}
 .is-nav-item{display:flex;align-items:center;gap:8px;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font-size:13px;text-align:left}
@@ -1751,7 +1684,7 @@ html[data-platform='darwin'] .is-page{padding-top:var(--dsh-frame-top-clearance,
           label: () => '生图',
         }, PanelIcon))
 
-        // 浮层：放大 / 局部修改（要盖住整个框架），外加次要入口——整个工作室开在浮层里。
+        // 浮层只留真正该盖住整个框架的两件东西。
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
           id: 'image-studio-lightbox',
@@ -1761,19 +1694,6 @@ html[data-platform='darwin'] .is-page{padding-top:var(--dsh-frame-top-clearance,
           name: 'shell.overlay',
           id: 'image-studio-inpaint',
         }, InpaintLayer))
-
-        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay',
-          id: 'image-studio-float',
-        }, FloatLayer))
-
-        // 次要入口的按钮：这个槽的按钮外壳是宿主给的，但点击由我们自己接（跟 panellist 不同）。
-        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-          name: 'sidebar.footer.action',
-          id: 'image-studio-float-entry',
-          order: 30,
-          label: () => '生图（浮层）',
-        }, FloatButton))
       },
     }
   },

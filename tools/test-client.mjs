@@ -80,7 +80,7 @@ exported.apply(fakeCtx)
 const names = registrations.map(item => item.options.name)
 check('注册了主面板 main', names.includes('main'), names.join(', '))
 check('注册了侧栏入口 sidebar.panellist', names.includes('sidebar.panellist'))
-check('注册了三个浮层（放大 / 局部修改 / 工作室浮层）', registrations.filter(item => item.options.name === 'shell.overlay').length === 3, names.join(', '))
+check('注册了两个浮层（放大 / 局部修改）', registrations.filter(item => item.options.name === 'shell.overlay').length === 2)
 check('每个槽都有组件', registrations.every(item => typeof item.component === 'function'))
 check('inject 里没有直连宿主模块', requested.every(spec => spec === 'react'), [...new Set(requested)].join(', '))
 check('槽注入走了 inject()', injected.length >= 4, injected.join(', '))
@@ -181,17 +181,6 @@ if (internals) {
   check('种子只应用一次（重新挂载不重灌）', source.includes('store.appliedSeed === store.seedSeq'))
   check('主面板挂载即置 open 并 resetTransient', source.includes('store.open = true') && source.includes('resetTransient()'))
   check('被切走时也当一次离开', source.includes('activePanelId === PANEL_ID') && source.includes('panelInfo.subscribe'))
-
-  /* ---------------- 次要入口：整个工作室开在浮层里 ---------------- */
-  const floatEntry = registrations.find(item => item.options.name === 'sidebar.footer.action')
-  const floatLayer = registrations.find(item => item.options.name === 'shell.overlay' && item.options.id === 'image-studio-float')
-  check('侧栏底部留了次要入口（这个槽的点击由我们自己接，跟 panellist 相反）',
-    typeof floatEntry?.component === 'function' && typeof floatEntry.component({})?.props?.onClick === 'function')
-  check('工作室浮层默认不开', floatLayer?.component({}) == null)
-  internals.openFloat(true)
-  check('openFloat(true) 之后浮层渲染出工作室', floatLayer?.component({})?.props?.className === 'is-float')
-  check('浮层那份不清主面板的状态（共用 store）', source.includes('if (!floating) resetTransient()'))
-  internals.openFloat(false)
 
   /* ---------------- 模型跟线路默认模型联动 ---------------- */
   check(

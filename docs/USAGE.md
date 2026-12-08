@@ -10,8 +10,6 @@ The package ships with **no provider and no default model** — add one before g
 
 Open the **Image Studio** entry in the sidebar (same row as Plugins / Scheduled tasks), then pick **Providers** in its left menu:
 
-> The sidebar entry takes over the middle column (the conversation steps aside). To keep the conversation behind the studio, use the small 🎨 button at the bottom of the sidebar — it opens the whole studio as a floating layer; Esc puts it away.
-
 | Field | Value |
 | --- | --- |
 | baseUrl | Relay endpoint. `/v1` is optional — `https://host` and `https://host/v1` both work |
