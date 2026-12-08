@@ -47,7 +47,7 @@ dsh-image-studio/
 
 自动挑的模型是「按名字猜」的，可能在这条线路上根本调不通：`performGeneration` 失败时会退回原线路原模型重试一次，响应里 `picked.failed = true`，面板 toast 会写明「没调通，已退回原线路」。
 
-自检：`tools/test-client.mjs` 断言 `bumpSize` 五组取值（翻倍 / 全角 / 已够大 / 封顶 / 非标准）、`highSpec` 对 OpenAI 线路给 `quality:'high'`+`2048x2048`+保留提示词线路模型、对 Gemini 线路给 `imageSize:'4K'` 且不塞 `quality`/`size`，带图的记录会带 `referenceImages/afterId/originId/variant`，`-th` 线路不带参考图；并静态检查源码里存在 `is-thumb-click` / `is-lightbox` / 「出高清版（参考这张）」。
+自检：`tools/test-client.mjs` 断言 `bumpSize` 五组取值（翻倍 / 全角 / 已够大 / 封顶 / 非标准）、`highSpec` 对 OpenAI 线路给 `quality:'high'`+`2048x2048`+保留提示词线路模型、对 Gemini 线路给 `imageSize:'4K'` 且不塞 `quality`/`size`，带图的记录会带 `referenceImages/afterId/originId/variant`，`-th` 线路不带参考图；并静态检查源码里存在 `is-stage-img` / `is-lightbox` / `'高清版'`。
 
 ## 局部修改（圈一块地方 + 提示词重绘）
 
@@ -206,7 +206,7 @@ $env:QUEQIAO_KEY='sk-...'
 | 脚本 | 验什么 |
 |---|---|
 | `tools/test-panel.mjs` | 面板接口 26 项 + 本地假中转站（`/v1/models` 404 → `/models` 回退、多模型只下发第一个） |
-| `tools/test-client.mjs` | 客户端只 require react、两个槽注册、三个页签渲染、`splitModels`/`bumpSize`/`highSpec` |
+| `tools/test-client.mjs` | 客户端只 require react、`main` + `sidebar.panellist` + 两个 `shell.overlay` 注册、**侧栏 id == main key**、主面板与出图表单/历史卡片/图片区/线路页渲染、`splitModels`/`bumpSize`/`highSpec` |
 | `tools/test-manifest.mjs` | 插件页元数据 36 项：exports、locale meta、detail 文档、icon、profile 依赖与链接 |
 | `tools/test-history-e2e.mjs` | 临时 `DSH_HOME` 真画一张，验历史落盘（`SMOKE_SKIP=1` 只验读写） |
 
@@ -233,7 +233,12 @@ window.__ModuleLoader__.load({ id: 'dsh-image-studio', factory(require) { ... re
 ```
 
 - 只 `require('react')`，不 require 任何 `@deepseek-ai/dsh-client-*`（那是最常见的白屏原因）。
-- 两个槽：`sidebar.footer.action`（侧栏底部 🎨 按钮，`order: 30`，`label: () => '生图'`）与 `shell.overlay`（整屏浮层）。
+- 三个槽（v1.4 起，跟「插件」「自动化任务」同一机制）：
+  - `main`（keyed slot，key = `image-studio`）= 占住中间那一栏的主面板。`inject: () => ({ panelInfo: ctx.layout?.panelInfo })`——`panelInfo` 用来判断自己是不是当前选中的面板（`activePanelId === 'image-studio'`），切走时把瞬态（出图结果、放大、局部修改）清掉，下次进来是干净的。
+  - `sidebar.panellist`（id = `image-studio`，**必须等于 `main` 的 key**：宿主把「侧栏按钮」和「主面板」按同一个 id 绑起来，`selectPanel(id)` 对没注册过的 id 直接抛错）：只交一个图标组件，按钮外壳、文字、选中态、以及「更多」菜单里的固定/取消固定都由宿主画（`label: () => '生图'`、`order: 40`）。
+  - `shell.overlay` × 2（`image-studio-lightbox` 全屏放大、`image-studio-inpaint` 局部修改）——这两层要盖住整个框架，所以留在浮层，不进主面板。
+  - 旧的 `sidebar.footer.action`（侧栏底部 🎨 按钮 + 整屏浮层）已删除。
+  - `ctx.layout` 是宿主运行时本来就给的，不需要在 `dsh.client.inject` 里声明 `dsh-client-ui-layout`；`dsh-client-ui-sidebar` 同理（我们只是被它渲染，不 import 它）。
 - 样式全部用 `.is-*` 前缀 + `--dsw-alias-*` token，`<style id="dsh-image-studio-style">` 由 `ctx.effect` 在卸载时移除。
 - package.json 里必须同时有 `exports['./client']` 和 `dsh.client.platform: 'web'`，宿主才会把它编进浏览器的 combo 脚本。
 
@@ -243,7 +248,7 @@ window.__ModuleLoader__.load({ id: 'dsh-image-studio', factory(require) { ... re
 |---|---|
 | `tools/smoke.mjs` | `apply()` 全链路 + 真出图（`SMOKE_SKIP=1` 跳过） |
 | `tools/test-panel.mjs` | 路由注册、脱敏、改配置、403/404、线路增删、历史增删改清、删记录+图、非法尺寸 |
-| `tools/test-client.mjs` | `__ModuleLoader__` 注册、两个槽、无非法 require、面板与三个页签能渲染、pushSeed 生效 |
+| `tools/test-client.mjs` | `__ModuleLoader__` 注册、`main`+`sidebar.panellist`+两个浮层、侧栏 id == main key、无非法 require、主面板与四个组件能渲染、pushSeed 生效、切走再回来瞬态已清 |
 | `tools/test-history-e2e.mjs` | 临时家里真画一张 → 历史 `source`/`params`/`files` 记全（`SMOKE_SKIP=1` 只验读写） |
 
 ## 历史、自定义尺寸、线路增删（第二批需求）

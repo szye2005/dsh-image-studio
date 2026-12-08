@@ -8,25 +8,25 @@ Generate images inside DSH through a relay. GPT-image speaks the OpenAI protocol
 
 The package ships with **no provider and no default model** — add one before generating anything.
 
-Open the panel with the 🎨 button at the bottom of the sidebar, then the **Providers** tab:
+Open the **Image Studio** entry in the sidebar (same row as Plugins / Scheduled tasks), then pick **Providers** in its left menu:
 
 | Field | Value |
 | --- | --- |
 | baseUrl | Relay endpoint. `/v1` is optional — `https://host` and `https://host/v1` both work |
 | protocol | OpenAI-compatible → `/v1/images/generations`; Gemini → `/v1beta ...:generateContent` |
 | key | A key from that relay's **image** group. A wrong group answers `Image generation is not enabled for this group` |
-| default model | Press **Fetch models**, tick the ones you want (several are allowed; the generate tab lists them in a dropdown) |
+| default model | Press **Fetch models**, tick the ones you want (several are allowed; the generate form lists them in a dropdown) |
 
 Providers can be added and deleted freely; a deleted provider is remembered in `removedProviders` and does not come back after a restart.
 
 ## 2. Generate
 
-**Generate** tab: write the prompt → pick a provider → pick a model from that provider's ticked defaults → size / quality / count → generate.
+**Generate** in the left menu: write the prompt → pick a provider → pick a model from that provider's ticked defaults → size / quality / count → generate. Results appear in the **right column** (a grid when n > 1); click one to make it the big preview.
 
 - Size is free-form: `1024x1024`, `1242×1660`, `auto`. Empty means the provider default.
 - Quality `low / medium / high / auto` applies to the OpenAI protocol only; Gemini providers swap that for aspect ratio + `1K/2K/4K`.
 - Reference images: absolute paths, one per line (1–16), which switches the call to the edit endpoint.
-- Files land in the output directory (default `images/` under the current working directory). In the **Providers** tab, the folder field has a **Select…** button that opens the OS folder chooser; press **Save** afterwards.
+- Files land in the output directory (default `images/` under the current working directory). Under **Providers**, the folder field has a **Select…** button that opens the OS folder chooser; press **Save** afterwards.
 
 ## 3. Keeping it cheap
 

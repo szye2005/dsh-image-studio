@@ -1,7 +1,8 @@
 /**
  * 客户端半边的离线自检：伪造 window.__ModuleLoader__ 和 require('react')，
- * 加载 client.js，确认它能注册到 sidebar.footer.action 与 shell.overlay 两个槽，
- * 并且不 require 任何宿主模块（那是最常见的白屏原因）。
+ * 加载 client.js，确认它注册了主面板（main，key=image-studio）、侧栏入口
+ * （sidebar.panellist，id 必须等于那个 key）和两个浮层，并且不 require 任何宿主模块
+ * （那是最常见的白屏原因）。
  *
  * 用法：ELECTRON_RUN_AS_NODE=1 node tools/test-client.mjs
  */
@@ -77,35 +78,33 @@ check('导出了 apply 和 inject', typeof exported.apply === 'function' && expo
 
 exported.apply(fakeCtx)
 const names = registrations.map(item => item.options.name)
-check('注册了侧栏按钮', names.includes('sidebar.footer.action'), names.join(', '))
-check('注册了整屏面板', names.includes('shell.overlay'))
+check('注册了主面板 main', names.includes('main'), names.join(', '))
+check('注册了侧栏入口 sidebar.panellist', names.includes('sidebar.panellist'))
+check('注册了两个浮层（放大 / 局部修改）', registrations.filter(item => item.options.name === 'shell.overlay').length === 2)
 check('每个槽都有组件', registrations.every(item => typeof item.component === 'function'))
 check('inject 里没有直连宿主模块', requested.every(spec => spec === 'react'), [...new Set(requested)].join(', '))
-check('槽注入走了 inject()', injected.length >= 2, injected.join(', '))
+check('槽注入走了 inject()', injected.length >= 4, injected.join(', '))
 
-// 面板组件能渲染出 React 元素树而不抛错（用假 hooks；关闭状态下返回 null 也算正常）
-const panel = registrations.find(item => item.options.name === 'shell.overlay')
+// 最要命的一条不变量：侧栏入口的 id 必须等于 main 的 key。
+// 宿主拿这个字符串调 selectPanel（layout service 会查实时注册表，查不到直接抛错），
+// 两边不一致 = 点侧栏那个图标什么也不会发生。
+const page = registrations.find(item => item.options.name === 'main')
+const entry = registrations.find(item => item.options.name === 'sidebar.panellist')
+check('侧栏 id == main key', Boolean(page && entry) && page.options.key === entry.options.id, `${page?.options.key} / ${entry?.options.id}`)
+check('侧栏入口带 label 与 order', typeof entry?.options.label === 'function' && typeof entry?.options.order === 'number', String(entry?.options.order))
+check('侧栏入口只交图标（按钮由宿主画，不该带 onClick）',
+  typeof entry?.component === 'function' && entry.component({ size: 16, active: false })?.props?.onClick === undefined)
+
+const pageProps = { panelInfo: { getSnapshot: () => ({ activePanelId: 'image-studio' }), subscribe: () => () => {} } }
+const pageTree = () => page.component(pageProps)
 try {
-  const tree = panel.component({})
-  check('面板组件可渲染', tree !== undefined, tree === null ? 'null（面板未打开）' : '')
+  const tree = pageTree()
+  check('主面板可渲染', tree !== undefined && tree !== null)
 } catch (error) {
-  check('面板组件可渲染', false, error.message)
+  check('主面板可渲染', false, error.message)
 }
 
-// 点一下侧栏按钮把面板打开，再渲染一次：这里才真正跑 useEffect / 数据加载之外的渲染路径
-const entry = registrations.find(item => item.options.name === 'sidebar.footer.action')
-const button = entry.component({ wide: true })
-const onClick = button?.props?.onClick
-check('侧栏按钮带 onClick', typeof onClick === 'function')
-try {
-  onClick?.()
-  const opened = panel.component({})
-  check('打开后面板可渲染', opened !== null && opened !== undefined)
-} catch (error) {
-  check('打开后面板可渲染', false, error.message)
-}
-
-/* ---------------- 三个页签各自能渲染 ---------------- */
+/* ---------------- 主面板与各区块各自能渲染 ---------------- */
 const internals = globalThis.window.__dshImageStudio
 check('暴露了自检入口', Boolean(internals))
 
@@ -130,35 +129,32 @@ function render(label, component, props) {
 }
 
 if (internals) {
-  render('出图页', internals.GeneratePane, { config: fakeConfig, onConfigChange: () => {} })
-  render('历史页', internals.HistoryPane, { onReuse: () => {} })
+  render('出图表单', internals.GenerateForm, { config: fakeConfig })
+  render('历史列表', internals.HistoryList, { config: fakeConfig })
+  render('历史卡片', internals.HistoryCard, { item: { id: 'rec-1', prompt: '柴犬', files: ['D:\\pics\\a.png'] }, config: fakeConfig, on: false })
+  render('图片区', internals.ImageStage, { config: fakeConfig })
   render('线路页', internals.ConfigPane, { config: fakeConfig, reload: async () => {} })
   render('线路卡片', internals.ProviderCard, { provider: fakeConfig.providers[0], onSaved: async () => {} })
   render('新增线路表单', internals.NewProviderForm, { onSaved: async () => {} })
 
-  // 切到历史和线路页，让 Panel 自己渲染一遍（确认 tab 分支没写错）
-  for (const tab of ['history', 'config', 'generate']) {
-    internals.setTab(tab)
-    render(`面板 tab=${tab}`, panel.component, {})
+  // 切菜单项，让主面板自己渲染一遍（确认 section 分支没写错）
+  for (const section of ['history', 'config', 'generate']) {
+    internals.setSection(section)
+    render(`主面板 section=${section}`, pageTree)
   }
-  internals.setTab('generate')
+  internals.setSection('generate')
   internals.pushSeed({ prompt: '种子提示词', size: '1280x720' })
-  check('pushSeed 把参数推进出图页', internals.store.seed?.prompt === '种子提示词' && internals.store.tab === 'generate')
+  check('pushSeed 把参数推进出图表单并切到出图', internals.store.seed?.prompt === '种子提示词' && internals.store.section === 'generate')
 
-  // 回归：关面板必须把「拿这张改图」的种子作废，并通知出图页把提示词/张数/参考图清回默认值，
-  // 否则重开面板时 GeneratePane 重新挂载会把旧参数再灌一遍。
-  const seqBefore = internals.store.resetSeq
-  internals.setOpen(true)
-  internals.setOpen(false)
-  check('关面板后种子清空', internals.store.seed === null, String(internals.store.seed))
-  check('关面板递增 resetSeq', internals.store.resetSeq === seqBefore + 1, `${seqBefore} → ${internals.store.resetSeq}`)
-  check('关面板把当前 seedSeq 记为已应用', internals.store.appliedSeed === internals.store.seedSeq)
+  // 回归：进面板（挂载 / 被切走再回来）必须把上一次的种子作废，
+  // 否则出图表单重新挂载时会把旧提示词、张数、参考图再灌一遍。
+  internals.resetTransient()
+  check('resetTransient 清空种子', internals.store.seed === null, String(internals.store.seed))
+  check('resetTransient 把当前 seedSeq 记为已应用', internals.store.appliedSeed === internals.store.seedSeq)
+  check('resetTransient 清掉右栏当前图与本次结果', internals.stage.focus === null && internals.stage.results.length === 0)
   check('种子只应用一次（重新挂载不重灌）', source.includes('store.appliedSeed === store.seedSeq'))
-  check(
-    '关面板会清空提示词/张数/参考图',
-    source.includes('const resetSeq = useStoreValue') && source.includes('setCount(1)') && source.includes("setRefs('')"),
-  )
-  internals.setOpen(false)
+  check('主面板挂载即置 open 并 resetTransient', source.includes('store.open = true') && source.includes('resetTransient()'))
+  check('被切走时也当一次离开', source.includes('activePanelId === PANEL_ID') && source.includes('panelInfo.subscribe'))
 
   /* ---------------- 模型跟线路默认模型联动 ---------------- */
   check(
@@ -204,7 +200,7 @@ if (internals) {
   }
 
   const found = []
-  walk(internals.GeneratePane({ config: multiConfig, onConfigChange: () => {} }), node => {
+  walk(internals.GenerateForm({ config: multiConfig }), node => {
     if (node.type === 'select') found.push(node)
   })
   const modelSelect = found.find(node => optionValues(node).includes('gpt-image-2.6-flare'))
@@ -214,13 +210,13 @@ if (internals) {
   check('下拉默认选中第一个', modelSelect?.props?.value === 'gpt-image-2.6-flare', String(modelSelect?.props?.value))
 
   let manualButton = null
-  walk(internals.GeneratePane({ config: multiConfig, onConfigChange: () => {} }), node => {
+  walk(internals.GenerateForm({ config: multiConfig }), node => {
     if (node.type === 'button' && String(node.props?.className ?? '').includes('is-link')) manualButton = node
   })
   check('「手动输入」切换按钮已移除', manualButton === null, String(manualButton?.props?.children?.[0]))
 
   const singleFound = []
-  walk(internals.GeneratePane({ config: fakeConfig, onConfigChange: () => {} }), node => {
+  walk(internals.GenerateForm({ config: fakeConfig }), node => {
     if (node.type === 'select') singleFound.push(node)
   })
   const singleSelect = singleFound.find(node => optionValues(node).includes('gpt-image-2.6-flare'))
@@ -234,7 +230,7 @@ if (internals) {
     ],
   }
   const threeFound = []
-  walk(internals.GeneratePane({ config: threeConfig, onConfigChange: () => {} }), node => {
+  walk(internals.GenerateForm({ config: threeConfig }), node => {
     if (node.type === 'select') threeFound.push(node)
   })
   const threeSelect = threeFound.find(node => optionValues(node).includes('gpt-image-2.6-flare'))
@@ -249,20 +245,20 @@ if (internals) {
   check("改提示词请求带 op:'edit'", source.includes("op: 'edit', id: item.id, prompt: draft"))
 
   /* ---------------- 点图放大 + 直出高清 ---------------- */
-  check('历史页缩略图是点开放大（不再新开标签）', source.includes('is-thumb-click') && source.includes('setPreview('))
+  check('右栏大图点开放大（不再新开标签）', source.includes('is-stage-img') && source.includes('onClick: openLightbox'))
   check('带放大浮层', source.includes('is-lightbox') && source.includes('is-lightbox-img'))
   check(
     '放大后能在同一组图里左右切换',
-    source.includes('stepPreview') && source.includes('下一张 ›') && source.includes('preview.paths'),
+    source.includes('stepLightbox') && source.includes('下一张 ›') && source.includes('value.paths'),
   )
   check('预览里 Esc 只关预览不关面板', source.includes("addEventListener('keydown', onKey, true)"))
-  check('预览里有「局部修改」入口', source.includes("'局部修改'") && source.includes('setEditor({'))
+  check('预览里有「局部修改」入口', source.includes("'局部修改'") && source.includes('openInpaint({'))
   check(
     '局部修改编辑器能画框、带提示词、能提交',
     source.includes('is-edit-layer') && source.includes('按标记生成') && source.includes("api('/inpaint'"),
   )
   check('局部修改把屏幕坐标换算成原图像素', source.includes('natural.width / box.width'))
-  check('局部改的衍生图有「局部改」角标', source.includes("entry.kind === 'inpaint' ? '局部改'"))
+  check('局部改的衍生图有「局部改」角标', source.includes("kind === 'derived-inpaint'") && source.includes("'局部改'"))
   render('局部修改编辑器', internals.InpaintEditor, {
     path: 'D:\\pics\\a.png',
     originId: 'rec-1',
@@ -304,7 +300,7 @@ if (internals) {
     providers: [{ ...fakeConfig.providers[0], defaultModel: '' }],
   }
   let freeInput = null
-  walk(internals.GeneratePane({ config: noModelConfig, onConfigChange: () => {} }), node => {
+  walk(internals.GenerateForm({ config: noModelConfig }), node => {
     if (node.type === 'input' && node.props?.placeholder === '例如 gpt-image-2.6-sunburst') freeInput = node
   })
   check('线路没默认模型时退回自由输入', Boolean(freeInput))
@@ -349,10 +345,10 @@ if (internals) {
     JSON.stringify(highGeminiRef.referenceImages) === JSON.stringify(['D:\\pics\\a.png']) && highGeminiRef.imageSize === '4K',
     JSON.stringify({ refs: highGeminiRef.referenceImages, imageSize: highGeminiRef.imageSize }),
   )
-  check('历史页按钮改成「出高清版（参考这张）」', source.includes('出高清版（参考这张）'))
+  check('历史卡片有「高清版」按钮，说明写进 title（拿这张图当参考图）', source.includes("'高清版'") && source.includes('拿这张图当参考图'))
   check(
-    '高清版并排画在原图右边（同一张卡片里的衍生图）',
-    source.includes('item.derivatives') && source.includes('is-thumb-tag') && source.includes('is-thumb-wrap'),
+    '高清版并排画在原图右边（同一条记录的组图缩略条 + 角标）',
+    source.includes('derivatives') && source.includes('is-stage-strip') && source.includes('is-stage-tag'),
   )
 
   // 中转站不认 size 时，记录里的「请求尺寸」比真图大：翻倍要从真图翻，别从空头尺寸翻
