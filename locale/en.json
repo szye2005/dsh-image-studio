@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Image Studio",
-    "description": "Generate and edit images through a relay: GPT-image and Gemini Nano Banana protocols, reference-image edits, swappable endpoints and keys, custom sizes and history.",
+    "description": "Generate and edit images through a relay: GPT-image and Gemini Nano Banana protocols, reference-image edits, four-panel character sheets (2x2), swappable endpoints and keys, custom sizes and history.",
     "detail": "docs/USAGE.md"
   },
   "data": {

@@ -16,6 +16,7 @@ import { defineTool } from './runtime.js'
 import { generateGemini, generateOpenAI, listModels, ProviderError } from './providers.js'
 import { imageDimensions } from './image-size.js'
 import { extensionOf, normalizeFormat, settleFormat, sniffFormat, withExtension } from './formats.js'
+import { FOUR_PANEL, FOUR_PANEL_NOTE, composeFourPanelPrompt, fourPanelSize, normalizeLayout } from './fourpanel.js'
 import { autoPickHighRes } from './highres.js'
 import { buildMaskPng, coverage } from './mask.js'
 import { flattenPng } from './png.js'
@@ -172,6 +173,7 @@ async function writeItem(item, target) {
 
 export function apply(ctx, config) {
   const disposers = []
+  trace('apply：v1.5.4（出图改成后台任务+轮询，慢线路不再 Failed to fetch）')
 
   /** 每次调用都重新读一遍设置文件：改完立刻生效，不必重启插件。 */
   async function currentSettings() {
@@ -211,7 +213,24 @@ export function apply(ctx, config) {
       throw new Error(`尺寸格式不对：${size}。写 1024x1024 这样（宽x高），或者 auto 让服务端自己定。`)
     }
     // 面板里可能敲成 1024×1536（中文全角乘号），发出去前统一成 x
-    const outSize = size ? String(size).trim().replace(/×/g, 'x').replace(/\s+/g, '') : size
+    let outSize = size ? String(size).trim().replace(/×/g, 'x').replace(/\s+/g, '') : size
+    let aspectRatio = params.aspectRatio
+    const imageSize = params.imageSize ?? (provider.kind === 'gemini-image' ? provider.defaultImageSize : undefined)
+    // 四面板（角色四面板设定图）：提示词按 skills/角色四图SKILL.md 补齐，
+    // 画布强制方图——2x2 拼进非方图，四格会被压扁。改成什么、为什么改，回传给面板说明。
+    const layout = normalizeLayout(params.layout)
+    const layoutNotes = []
+    let promptText = String(params.prompt ?? '')
+    if (layout === FOUR_PANEL) {
+      const square = fourPanelSize(outSize, provider.defaultSize)
+      if (square.note) layoutNotes.push(square.note)
+      outSize = square.size
+      if (provider.kind === 'gemini-image') {
+        if (aspectRatio && aspectRatio !== '1:1') layoutNotes.push(`四面板是方图，比例 ${aspectRatio} 已改成 1:1`)
+        aspectRatio = '1:1'
+      }
+      promptText = composeFourPanelPrompt(String(params.prompt ?? ''), { title: params.characterName })
+    }
     const n = Math.min(Math.max(Number(params.n ?? 1) || 1, 1), 4)
     // 默认 JPEG：照片类图 PNG 动辄 2MB，JPEG 几百 KB，看图和存盘都省事。
     // 但**最终以字节为准**（见 src/formats.js）：线路不认 output_format 时不会挂羊头卖狗肉。
@@ -227,14 +246,14 @@ export function apply(ctx, config) {
     const runner = provider.kind === 'gemini-image' ? generateGemini : generateOpenAI
     const result = await runner(provider, {
       apiKey,
-      prompt: params.prompt,
+      prompt: promptText,
       model,
       size: outSize,
       quality,
       n,
       outputFormat,
-      aspectRatio: params.aspectRatio,
-      imageSize: params.imageSize ?? (provider.kind === 'gemini-image' ? provider.defaultImageSize : undefined),
+      aspectRatio,
+      imageSize,
       references,
     }, signal)
 
@@ -268,7 +287,7 @@ export function apply(ctx, config) {
     const actual = imageDimensions(buffers[0])
     const actualText = actual ? `${actual.width}x${actual.height}` : ''
     const requestedText = provider.kind === 'gemini-image'
-      ? `${params.aspectRatio ?? '默认比例'} / ${params.imageSize ?? provider.defaultImageSize ?? '默认档'}`
+      ? `${aspectRatio ?? '默认比例'} / ${imageSize ?? '默认档'}`
       : String(outSize ?? '默认尺寸')
     const sizeIgnored = Boolean(
       actual
@@ -295,12 +314,15 @@ export function apply(ctx, config) {
         actualSize: actualText,
         sizeIgnored: sizeIgnored || undefined,
         quality: quality ?? '',
-        aspectRatio: params.aspectRatio ?? '',
-        imageSize: params.imageSize ?? '',
+        aspectRatio: aspectRatio ?? '',
+        imageSize: imageSize ?? '',
         n,
         outputFormat: actualFormat,
         requestedOutputFormat: outputFormat === actualFormat ? undefined : outputFormat,
         referenceImages: references,
+        // 四面板：prompt 存用户原话（历史卡片/复用才好读），真正发出去的整段留在 composedPrompt
+        layout: layout || undefined,
+        composedPrompt: layout === FOUR_PANEL ? promptText : undefined,
       },
       source: params.source ?? 'tool',
     }
@@ -322,7 +344,7 @@ export function apply(ctx, config) {
       ctx.logger?.warn?.(`[dsh-image-studio] 历史没写上：${error?.message ?? error}`)
     }
 
-    return { provider, model, files, seconds, texts: [...refNotes, ...formatNotes, ...result.texts], shape, record }
+    return { provider, model, files, seconds, texts: [...refNotes, ...layoutNotes, ...formatNotes, ...result.texts], shape, record }
   }
 
   /** 局部重绘的提示词：把「只改这块」写死，别让模型顺手整张重画。 */
@@ -540,9 +562,14 @@ export function apply(ctx, config) {
     description:
       '用已配置的中转站生成图片，支持文生图和「带参考图改图」两种：给 referenceImages 就走改图接口（保脸、保构图、换衣服背景都靠它）。'
       + '图片落盘后返回绝对路径；要让用户看到，接着用 read_image 打开那张图，并在回复里用 markdown 图片引用它。'
-      + '省钱：草稿用 quality=low + 1024x1024（或选带 -th 的按次计费线路，1K 约 ¥0.08/张），满意了再上 2K/4K 定稿。',
+      + '省钱：草稿用 quality=low + 1024x1024（或选带 -th 的按次计费线路，1K 约 ¥0.08/张），满意了再上 2K/4K 定稿。'
+      + '要角色设定图/三视图时带 layout=four-panel：宿主按包内 skills/角色四图SKILL.md 把 prompt 拼成 2x2 四面板 character sheet（正脸 / 侧脸 / 正面身无脸 / 背面身），画布自动改方图。',
     parameters: {
-      prompt: { type: 'string', required: true, description: '画面描述。改图时写成「保留什么 + 改什么」，并把五官/发型/构图逐条列进「保留」，否则模型会顺手把脸改漂亮。' },
+      prompt: { type: 'string', required: true, description: '画面描述。改图时写成「保留什么 + 改什么」，并把五官/发型/构图逐条列进「保留」，否则模型会顺手把脸改漂亮。layout=four-panel 时这里只写角色本身（谁、年纪、体型、脸、发型、服装、装备、气质），布局和棚拍规则由插件补。' },
+      layout: { type: 'string', enum: ['single', 'four-panel'], description: FOUR_PANEL_NOTE + ' 出角色设定图、三视图、character sheet 时用 four-panel；默认 single 出单张。' },
+      // 注意：参数名不能撞 JSON Schema 关键字（title / description / default / examples / type / required …）。
+      // 宿主可能把这份参数表原样发给模型接口，`title` 这种关键字会让整批 tools 校验失败（INVALID_REQUEST）。
+      characterName: { type: 'string', description: '仅 four-panel：设定图顶部的角色名/标题（不填就写 CHARACTER REFERENCE SHEET）。' },
       provider: { type: 'string', description: '线路 id（image_config 里那条线的 id）。省略用当前默认线路。' },
       model: { type: 'string', description: '模型名，覆盖线路默认值。例：gpt-image-2.6-flare（快）、gpt-image-2.6-sunburst（改图一致性最好）、gpt-image-2.6-flare-th（按次计费）、gemini-3-pro-image。' },
       size: { type: 'string', description: 'OpenAI 线路尺寸，可自由填 宽x高（如 1280x720 / 1536x1024 / 2048x2048），也接受 auto。省略用线路默认。' },
@@ -572,7 +599,7 @@ export function apply(ctx, config) {
       const settings = await currentSettings()
       const outcome = await performGeneration(settings, args, exec.signal)
       const report = [
-        `已出图 ${outcome.files.length} 张 —— 线路 ${outcome.provider.id}（${outcome.provider.label}），模型 ${outcome.model}，${outcome.shape}，耗时 ${outcome.seconds}s`,
+        `已出图 ${outcome.files.length} 张${normalizeLayout(args.layout) === FOUR_PANEL ? '（四面板设定图）' : ''} —— 线路 ${outcome.provider.id}（${outcome.provider.label}），模型 ${outcome.model}，${outcome.shape}，耗时 ${outcome.seconds}s`,
         ...outcome.files.map(file => '- ' + file),
         '',
         '接下去：',
@@ -683,6 +710,8 @@ export function apply(ctx, config) {
   /* ---------------- 面板用的 HTTP 接口（浏览器里那一套 UI 走这里） ---------------- */
   const ROUTE = '/_dsh-image-studio'
   const generated = new Set()
+  /** 面板的异步出图任务：浏览器轮询状态，不占着一条要等几分钟的连接。 */
+  const panelJobs = new Map()
 
 
   function isLocalRequest(req) {
@@ -756,6 +785,81 @@ export function apply(ctx, config) {
     res.end(data)
   }
 
+  /** 起一个后台任务，立刻回 id；浏览器靠 /generate-status 轮询结果。 */
+  function startPanelJob(run) {
+    const id = `job-${Date.now()}-${randomTag()}`
+    const job = { id, state: 'running', startedAt: Date.now(), result: undefined, error: '' }
+    panelJobs.set(id, job)
+    void Promise.resolve()
+      .then(run)
+      .then(
+        result => { job.state = 'done'; job.result = result; trace(`panel job ${id} done`) },
+        error => { job.state = 'failed'; job.error = String(error?.message ?? error); trace(`panel job ${id} failed: ${job.error.slice(0, 200)}`) },
+      )
+      .finally(() => {
+        // 结果留 10 分钟够浏览器取走；到点删掉，别让 Map 无限长
+        const timer = setTimeout(() => panelJobs.delete(id), 600000)
+        timer.unref?.()
+      })
+    return { id, startedAt: job.startedAt }
+  }
+
+  /**
+   * 面板出图的实际执行：同步请求和异步任务共用，返回原来直接回给浏览器的那份结果。
+   * 失败照旧抛错，由调用方决定是回 500 还是记进任务状态。
+   */
+  async function runPanelGeneration(body) {
+    const panelStartedAt = Date.now()
+    try {
+      const settings = await currentSettings()
+      let picked
+      const params = { ...body, source: 'panel' }
+      if (body?.autoHighres) {
+        // 「出高清版」先扫一遍线路里的模型：有 2K/4K 能力的就换过去，扫不到就按原线路走
+        picked = await withTimeout(
+          autoPickHighRes({
+            providers: settings.providers,
+            apiKeyOf: resolveKey,
+            listModels,
+            preferredId: String(body.provider ?? ''),
+            preferredModel: String(body.model ?? ''),
+            defaultId: settings.defaultProvider,
+          }),
+          HIGH_RES_SCAN_MS,
+        )
+        if (picked) {
+          params.provider = picked.provider.id
+          params.model = picked.model
+          if (picked.family === 'gemini' && !params.imageSize) params.imageSize = '4K'
+        }
+      }
+      const outcome = await performGeneration(settings, params, undefined).catch(async error => {
+        // 自动挑的模型是「按名字猜」的：这条线路上可能根本调不通（没有 edits、分组不对、
+        // 模型名是营销名）。失败就退回原线路原模型再来一次，别让按钮直接红掉。
+        if (!picked) throw error
+        picked = { ...picked, failed: true }
+        return performGeneration(settings, { ...body, source: 'panel' }, undefined)
+      })
+      trace(`panel /generate 完成：${Math.round((Date.now() - panelStartedAt) / 100) / 10}s → ${outcome.files.join(', ')}`)
+      return {
+        ok: true,
+        provider: outcome.provider.id,
+        model: outcome.model,
+        shape: outcome.shape,
+        seconds: outcome.seconds,
+        files: outcome.files,
+        texts: outcome.texts ?? [],
+        record: outcome.record ?? null,
+        picked: picked
+          ? { provider: picked.provider.id, model: picked.model, family: picked.family, failed: Boolean(picked.failed) }
+          : body?.autoHighres ? null : undefined,
+      }
+    } catch (error) {
+      trace(`panel /generate 失败：${Math.round((Date.now() - panelStartedAt) / 100) / 10}s ${String(error?.message ?? error).slice(0, 200)}`)
+      throw error
+    }
+  }
+
   async function handlePanel(req, res, url) {
     const action = url.pathname.slice(ROUTE.length).replace(/^\//, '') || 'config'
 
@@ -798,9 +902,14 @@ export function apply(ctx, config) {
     }
 
     if (action === 'inpaint' && req.method === 'POST') {
-      const body = await readBody(req)
+      const body = (await readBody(req)) ?? {}
+      // 局部修改一块就是一次改图请求（几分钟），同样后台跑。
+      if (body.async === true) {
+        const job = startPanelJob(async () => performInpaint(await currentSettings(), body, undefined))
+        return sendJson(res, 200, { ok: true, async: true, id: job.id, startedAt: job.startedAt })
+      }
       try {
-        const outcome = await performInpaint(await currentSettings(), body ?? {}, undefined)
+        const outcome = await performInpaint(await currentSettings(), body, undefined)
         return sendJson(res, 200, outcome)
       } catch (error) {
         return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
@@ -931,55 +1040,50 @@ export function apply(ctx, config) {
       return sendJson(res, 200, { results })
     }
 
+    // 面板「四面板」的提示词预览：跟真正出图调同一个 composer，预览看到的就是发出去的。
+    if (action === 'prompt-preview' && req.method === 'POST') {
+      const body = (await readBody(req)) ?? {}
+      const layout = normalizeLayout(body.layout)
+      const subject = String(body.prompt ?? '')
+      if (layout !== FOUR_PANEL) return sendJson(res, 200, { ok: true, layout: '', prompt: subject })
+      return sendJson(res, 200, {
+        ok: true,
+        layout: FOUR_PANEL,
+        prompt: composeFourPanelPrompt(subject, { title: body.characterName ?? body.title }),
+        note: FOUR_PANEL_NOTE,
+      })
+    }
+
     if (action === 'generate' && req.method === 'POST') {
       const body = await readBody(req)
       if (!body?.prompt) return sendJson(res, 400, { error: 'prompt 不能为空' })
+      // 面板这条路不进工具日志：出图慢（3–10 分钟）时只能靠这几行看出「发出去没有、卡在哪」。
+      trace(`panel /generate 收到：layout=${normalizeLayout(body.layout) || 'single'} provider=${body.provider ?? '(默认)'} model=${body.model ?? '(默认)'} async=${body.async === true ? 'yes' : 'no'} prompt=${String(body.prompt).trim().slice(0, 40)}`)
+      // 慢线路（cn.gptzzz.ai 实测 10 分钟不响应）不能占着浏览器那条连接：
+      // 浏览器会先报「Failed to fetch」，而宿主还在傻等 600 秒。async=1 改成「立刻回 job id + 轮询」。
+      if (body.async === true) {
+        const job = startPanelJob(() => runPanelGeneration(body))
+        return sendJson(res, 200, { ok: true, async: true, id: job.id, startedAt: job.startedAt })
+      }
       try {
-        const settings = await currentSettings()
-        let picked
-        const params = { ...body, source: 'panel' }
-        if (body?.autoHighres) {
-          // 「出高清版」先扫一遍线路里的模型：有 2K/4K 能力的就换过去，扫不到就按原线路走
-          picked = await withTimeout(
-            autoPickHighRes({
-              providers: settings.providers,
-              apiKeyOf: resolveKey,
-              listModels,
-              preferredId: String(body.provider ?? ''),
-              preferredModel: String(body.model ?? ''),
-              defaultId: settings.defaultProvider,
-            }),
-            HIGH_RES_SCAN_MS,
-          )
-          if (picked) {
-            params.provider = picked.provider.id
-            params.model = picked.model
-            if (picked.family === 'gemini' && !params.imageSize) params.imageSize = '4K'
-          }
-        }
-        const outcome = await performGeneration(settings, params, undefined).catch(async error => {
-          // 自动挑的模型是「按名字猜」的：这条线路上可能根本调不通（没有 edits、分组不对、
-          // 模型名是营销名）。失败就退回原线路原模型再来一次，别让按钮直接红掉。
-          if (!picked) throw error
-          picked = { ...picked, failed: true }
-          return performGeneration(settings, { ...body, source: 'panel' }, undefined)
-        })
-        return sendJson(res, 200, {
-          ok: true,
-          provider: outcome.provider.id,
-          model: outcome.model,
-          shape: outcome.shape,
-          seconds: outcome.seconds,
-          files: outcome.files,
-          texts: outcome.texts ?? [],
-          record: outcome.record ?? null,
-          picked: picked
-            ? { provider: picked.provider.id, model: picked.model, family: picked.family, failed: Boolean(picked.failed) }
-            : body?.autoHighres ? null : undefined,
-        })
+        return sendJson(res, 200, await runPanelGeneration(body))
       } catch (error) {
         return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
       }
+    }
+
+    if (action === 'generate-status' && req.method === 'GET') {
+      const id = String(url.searchParams.get('id') ?? '')
+      const job = panelJobs.get(id)
+      if (!job) return sendJson(res, 404, { ok: false, error: '没有这个出图任务（可能过期了，或宿主重启过）；重新点生成' })
+      return sendJson(res, 200, {
+        ok: true,
+        id,
+        state: job.state,
+        elapsedMs: Date.now() - job.startedAt,
+        ...(job.state === 'done' ? { result: job.result } : {}),
+        ...(job.state === 'failed' ? { error: job.error } : {}),
+      })
     }
 
     return sendJson(res, 404, { error: `未知接口 ${action}` })

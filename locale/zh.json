@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "生图工作台",
-    "description": "接中转站画图：GPT-image 与 Gemini Nano Banana 两套协议，支持参考图改图（保脸换装）、换接口换 key、自定义尺寸与历史记录。",
+    "description": "接中转站画图：GPT-image 与 Gemini Nano Banana 两套协议，支持参考图改图（保脸换装）、四面板角色设定图（2x2 character sheet）、换接口换 key、自定义尺寸与历史记录。",
     "detail": "docs/USAGE.zh.md"
   },
   "data": {

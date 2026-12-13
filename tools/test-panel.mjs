@@ -263,6 +263,32 @@ check('多模型默认串只发第一个模型', sendModel === 'gpt-image-2', `�
 check('出图请求真的打到 generation 接口', Boolean(seen.find(item => item.url.includes('/images/generations'))), seen.map(item => item.url).join(','))
 check('出图成功并落盘', generated.status === 200 && JSON.parse(generated.body).ok === true, String(generated.status))
 
+/* ---------------- 慢线路：async 任务 + 轮询（旧版这里是挂住浏览器连接 → Failed to fetch） ---------------- */
+const jobStarted = await call('POST', '/_dsh-image-studio/generate', {
+  provider: 'queqiao-gpt',
+  prompt: '异步出图',
+  size: '1024x1024',
+  quality: 'low',
+  async: true,
+})
+const jobStartedBody = JSON.parse(jobStarted.body)
+check('async 立刻回 job id', jobStarted.status === 200 && jobStartedBody.async === true && Boolean(jobStartedBody.id), jobStarted.body.slice(0, 90))
+
+let jobStatus = {}
+for (let attempt = 0; attempt < 200; attempt += 1) {
+  const status = await call('GET', `/_dsh-image-studio/generate-status?id=${encodeURIComponent(jobStartedBody.id)}`)
+  jobStatus = JSON.parse(status.body)
+  if (jobStatus.state !== 'running') break
+  await new Promise(resolve => setTimeout(resolve, 25))
+}
+check('async 任务能查到 done 和结果', jobStatus.state === 'done' && (jobStatus.result?.files ?? []).length > 0, JSON.stringify(jobStatus).slice(0, 120))
+check('async 结果和同步结果同构',
+  Boolean(jobStatus.result?.ok && jobStatus.result?.provider && jobStatus.result?.shape && typeof jobStatus.result?.seconds === 'number'),
+  Object.keys(jobStatus.result ?? {}).join(','))
+
+const missingJob = await call('GET', '/_dsh-image-studio/generate-status?id=job-nope')
+check('查不存在的任务回 404 且给提示', missingJob.status === 404 && /重新点生成/.test(missingJob.body), String(missingJob.status))
+
 /* ---------------- 输出格式：默认 jpeg，但后缀永远跟真实字节 ---------------- */
 const genBody = JSON.parse(generated.body)
 const genSent = (() => {

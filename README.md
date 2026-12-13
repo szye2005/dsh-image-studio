@@ -97,6 +97,17 @@ image_generate prompt="一只戴红围巾的柴犬，扁平插画风，米白背
 
 `size` 可以**直接写 `宽x高`**（`1024x1024`、`1280x720`、`2048x1152`…），不限于预置档。Gemini 线路用 `aspectRatio` + `imageSize`（`1K`/`2K`/`4K` 同价）。出图存到工作区 `images/`（或你 `outputDir` 指定的地方），文件名 `img-YYYYMMDD-HHMMSS-<4位>.<fmt>`，返回值里有 `files` 绝对路径和耗时 `seconds`，agent 用 `read_image` 打开给你看。
 
+### 四面板（角色设定图）
+
+面板里「画面」选 **四面板（角色设定图）**，提示词只写角色本身（谁、年纪、体型、脸、发型、服装、装备、气质），宿主按包里的 [`skills/角色四图SKILL.md`](skills/角色四图SKILL.md) 拼成 2x2 四面板 character sheet 再发：
+
+- 上排左 FACE FRONT / 上排右 FACE SIDE / 下排左 BODY FRONT (NO FACE) / 下排右 BACK；
+- 冷灰棚拍 `#606570`、单一 45° 侧逆光、无填充光、四格曝光一致、每格带面板标签；
+- 模板压到 ~650 字符（一段话、不换行）：`cc.nexapi.tech` + `gpt-image-2.6-flare` + `quality=low` 实测 **23 秒**出图；早先 2.8 KB 的长模板同一张要 **592 秒**，在别的中转站还会被当成改图请求拒掉；
+- 画布自动改方图（2x2 塞进非方图会被压扁），结果里会说明改成了多少；
+- **看看拼出来的提示词**：出图前直接预览真正发出去的那一整段；
+- 命令行同样：`image_generate prompt="灰烬教团斥候，瘦高，左颊旧疤，粗麻斗篷" layout=four-panel characterName="斥候·灰狼"`。
+
 ### 改图与局部修改
 
 给 `referenceImages`（绝对路径数组）就走 edits 接口，保脸、保构图、换衣服换背景：
@@ -186,8 +197,13 @@ POST /_dsh-image-studio/config            改配置，字段同 image_config 的
 GET  /_dsh-image-studio/test?provider=    列该线路可用模型
 POST /_dsh-image-studio/models            拿一份模型清单：{baseUrl, apiKey, kind}（已存在的线路也可以只给 {provider} 复用保存的 key）
 POST /_dsh-image-studio/generate          出图，body 同 image_generate 的参数（会自动记进历史）
+                                          带 async:true 时立刻回 {id}，结果用下面的状态接口轮询（面板就是这么用的，
+                                          慢线路不会把浏览器连接挂到超时）；不带 async 就是原来那种同步返回
+GET  /_dsh-image-studio/generate-status?id=  async 任务状态：{state:"running"} / {state:"done",result} / {state:"failed",error}
+                                          结果留 10 分钟，过期回 404
 POST /_dsh-image-studio/inpaint           局部修改：{source, originId, provider, model, quality, regions:[{x,y,w,h,prompt}]}
                                           坐标按原图像素；逐块建遮罩重绘，结果作为「局部改」衍生图挂回 originId
+                                          同样支持 async:true + 上面的状态接口
 POST /_dsh-image-studio/pick-dir          打开系统文件夹选择框（桌面版本机），返回 {path}；没有原生选择器时 501
 GET  /_dsh-image-studio/history           读历史记录
 POST /_dsh-image-studio/history           {op:"clear"} 清空；{op:"edit",id,prompt} 改提示词；{id} 删一条；{id,withFile:true} 连图一起删
@@ -205,7 +221,9 @@ GET  /_dsh-image-studio/stat?p=<绝对路径> 检查参考图路径：漏了分�
 
 ## 踩坑记录
 
-- **请求 `output_format=jpeg`，回来的还是 PNG 字节**（实测 `gptzzz.ai` 的 `gpt-image-2`：不报错、不 400，但字节还是 `89 50 4E 47`）。所以插件不看线路说什么，只看字节：能本地转就转成真 JPEG，转不动就按真实格式存成 `.png` 并告诉你「线路不认 output_format」。别信后缀，信文件头四个字节。
+- **`missing_reference_image` / 「上游未找到可编辑的参考图」**：中转站的提示词路由器把**这次请求**判成了「改图」。两种成因实测都遇到过：①这条线路的模型在上游只有图生图渠道；②提示词里有「改图味」的措辞——四面板模板里写 `body language shows the character's attitude; any signature prop stays the same item on the same side` 时必被拒，把这几句删掉、只留 `Same face, hair, outfit and colours in every panel` 就正常。排查顺序：先删负面/引用类措辞，再换线路（如 `cn.gptzzz.ai`）或带上 `referenceImages`。
+- **四面板慢到 9–10 分钟**：不是面板卡住，是提示词太长。同一张四格，2.8 KB 模板在 `cn.gptzzz.ai` 实测 592 秒（还可能撞上 600 秒超时），压到 ~650 字符后在 `cc.nexapi.tech` 只要 23 秒。四面板模板已按「短而全」重写，别再加形容词。
+- 请求 `output_format=jpeg`，回来的还是 PNG 字节（实测 `gptzzz.ai` 的 `gpt-image-2`：不报错、不 400，但字节还是 `89 50 4E 47`）。所以插件不看线路说什么，只看字节：能本地转就转成真 JPEG，转不动就按真实格式存成 `.png` 并告诉你「线路不认 output_format」。别信后缀，信文件头四个字节。
 - **DSH 宿主里拿不到 Electron 的 `nativeImage`**：`import('electron')` 解析到一个没有 `nativeImage` 的东西，`require('electron')` 直接 `Cannot find module 'electron'`。所以本地转码走 **jimp**（纯 JS，跟着包一起装）。注意 jimp 1.x 没有 0.x 的 `getBufferAsync`/`quality()`，而且**不传 quality 默认压得很大**（同一张 847 KB，传 92 只有 168 KB）。
 - **`ENOENT: no such file or directory, open 'D:\...\Downloads清新粉蓝系少女.png'`**：目录和文件名之间漏了 `\`。参考图和局部修改的源图现在都先过 `src/paths.js`：从根往下逐段核对，**只在唯一能解释的位置**补分隔符（补上会在结果里说明），拆法不唯一就报歧义、绝不瞎猜。
 - **`fetch failed` / 「连不上」但 curl 能通**：见上面「数据与隐私」，插件已改直连。

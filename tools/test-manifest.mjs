@@ -101,7 +101,11 @@ if (profile !== undefined) {
   if (existsSync(linkPath) && local) {
     check('node_modules entry points at this package', realpathSync(linkPath) === realpathSync(pkgDir), realpathSync(linkPath))
   }
-  check('profile selects the bundle', Array.isArray(profile.dsh?.profile?.bundles) && profile.dsh.profile.bundles.includes(manifest.name))
+  // 插件被手动关掉时 bundle 会从 bundles 里移除——那是合法状态（依赖还在，插件页一键就能启用），
+  // 所以这里只提示，不算失败。
+  const selected = Array.isArray(profile.dsh?.profile?.bundles) && profile.dsh.profile.bundles.includes(manifest.name)
+  if (selected) check('profile selects the bundle', true)
+  else console.log('  --  profile 没选这个 bundle（插件当前是关闭状态，合法；装上后在「插件」页启用即可）')
 }
 
 console.log('')

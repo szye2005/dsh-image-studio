@@ -28,6 +28,19 @@ Providers can be added and deleted freely; a deleted provider is remembered in `
 - Reference images: absolute paths, one per line (1–16), which switches the call to the edit endpoint.
 - Files land in the output directory (default `images/` under the current working directory). Under **Providers**, the folder field has a **Select…** button that opens the OS folder chooser; press **Save** afterwards.
 
+### Four-panel character sheet
+
+Pick **Four-panel (character sheet)** in the **Layout** menu and the prompt only describes the character — who they are, age, build, face, hair, clothing, gear, attitude. The host expands it into a 2x2 character sheet prompt following the bundled [角色四图SKILL.md](../skills/角色四图SKILL.md):
+
+- Top-left FACE FRONT, top-right FACE SIDE, bottom-left BODY FRONT (NO FACE), bottom-right BACK;
+- solid cold-grey studio backdrop `#606570`, one 45° side-back rim light, no fill light, cold steel-blue grade, identical exposure across the four panels;
+- a panel label in each quadrant; the negative rules are one short sentence (`No single portrait, no 1x4 strip, no 3x3 grid…`), not a separate AVOID block;
+- the template is ~650 characters on purpose: long prompts make relays slow or route them as edits. Measured on `cc.nexapi.tech` + `gpt-image-2.6-flare` + `quality=low`: **23 s**, versus **592 s** with the earlier 2.8 KB template;
+- the canvas is forced square (a 2x2 grid squeezed into a non-square frame flattens the panels); the result explains any size change;
+- **Show the composed prompt** previews exactly the text that will be sent;
+- the same works from the CLI: `image_generate prompt="ash-cult scout, tall and lean, old scar on the left cheek, coarse linen cloak" layout=four-panel characterName="Scout · Grey Wolf"`;
+- history records carry a **four-panel** badge, and **Reuse** restores the layout selection.
+
 ## 3. Keeping it cheap
 
 1. Draft at `quality=low` + `1024x1024` — GPT-image bills by tokens, and `low` is roughly a tenth of `medium`.

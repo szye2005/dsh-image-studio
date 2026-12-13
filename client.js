@@ -219,7 +219,8 @@ window.__ModuleLoader__.load({
     async function upscaleHistory(config, item) {
       if (history.busy) return
       const spec = highSpec(item, config?.providers)
-      const run = body => api('/generate', { method: 'POST', body: JSON.stringify(body) })
+      // 高清版也是几分钟起步，同样走「后台任务 + 轮询」，别把浏览器连接挂到超时。
+      const run = async body => waitPanelJob((await api('/generate', { method: 'POST', body: JSON.stringify({ ...body, async: true }) })).id)
       history.busy = `high-scan:${item.id}`
       history.error = ''
       history.toast = ''
@@ -265,6 +266,7 @@ window.__ModuleLoader__.load({
       const params = item.params ?? {}
       pushSeed({
         prompt: item.prompt ?? '',
+        layout: params.layout === FOUR_PANEL ? FOUR_PANEL : 'single',
         provider: item.provider,
         model: item.model,
         size: params.size,
@@ -293,11 +295,34 @@ window.__ModuleLoader__.load({
         ...init,
       })
       const data = await response.json().catch(() => ({}))
-      if (response.status === 404) {
+      // 路由本身没挂上（宿主那半边没加载）时返回的是非 JSON；任务过期之类是带 error 的 JSON，照实回。
+      if (response.status === 404 && !data?.error) {
         throw new Error(`接口 ${API}${path} 不存在（404）：插件宿主那半边没加载上来，重启 DeepSeek Harness 再试；还不行就看 %TEMP%\\dsh-image-studio.log`)
       }
       if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`)
       return data
+    }
+
+    /**
+     * 轮询异步出图任务。
+     * 慢线路一张图要几分钟，浏览器那条连接要是干等，会先报「Failed to fetch」——
+     * 所以宿主收下请求就返回 job id，这里每 2 秒问一次状态。
+     */
+    async function waitPanelJob(id) {
+      for (;;) {
+        await new Promise(resolve => setTimeout(resolve, 2000))
+        let status
+        try {
+          status = await api(`/generate-status?id=${encodeURIComponent(id)}`)
+        } catch (problem) {
+          const text = String(problem?.message ?? problem)
+          if (/Failed to fetch|network/i.test(text)) continue
+          throw problem
+        }
+        if (status.state === 'running') continue
+        if (status.state === 'failed') throw new Error(status.error || '出图失败')
+        return status.result
+      }
     }
 
     const fileUrl = path => `${API}/file?p=${encodeURIComponent(path)}`
@@ -310,6 +335,20 @@ window.__ModuleLoader__.load({
     // 默认 JPEG：照片类图 PNG 动辄 2MB，JPEG 几百 KB。线路不认时宿主会按真实字节定后缀。
     const FORMATS = ['jpeg', 'png', 'webp']
     const RATIOS = ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9']
+    // 画面规格：单张 / 四面板角色设定图。四面板的提示词由宿主按包内 skills/角色四图SKILL.md 拼，
+    // 面板只负责选和预览，不自己拼（两边拼法一旦分家，预览就和真发出去的不一样了）。
+    const FOUR_PANEL = 'four-panel'
+    const LAYOUTS = [
+      ['single', '单张'],
+      [FOUR_PANEL, '四面板（角色设定图）'],
+    ]
+
+    /** 秒数 → 「3 分 12 秒」，出图等待用。 */
+    function formatWait(seconds) {
+      const total = Math.max(0, Math.round(Number(seconds) || 0))
+      if (total < 60) return `${total} 秒`
+      return `${Math.floor(total / 60)} 分 ${String(total % 60).padStart(2, '0')} 秒`
+    }
 
     /** 从 "1024x1536" 推最接近的比例，用来喂 Gemini 线路。 */
     function ratioFromSize(size) {
@@ -344,7 +383,12 @@ window.__ModuleLoader__.load({
 
     /* ---------------- 左栏：出图表单 ---------------- */
     function GenerateForm({ config }) {
-      const [prompt, setPrompt] = useState('')
+      // 草稿存在模块级 store 里：切到「历史/线路」再回来、或者面板被宿主重挂，不用重打一遍。
+      const draft = store.draft ?? {}
+      const [prompt, setPrompt] = useState(() => (typeof draft.prompt === 'string' ? draft.prompt : ''))
+      const [layout, setLayout] = useState(() => (draft.layout === FOUR_PANEL ? FOUR_PANEL : 'single'))
+      const [preview, setPreview] = useState('')
+      const [previewOpen, setPreviewOpen] = useState(false)
       const [provider, setProvider] = useState('')
       const [model, setModel] = useState('')
       const [size, setSize] = useState('1024x1024')
@@ -353,14 +397,30 @@ window.__ModuleLoader__.load({
       const [imageSize, setImageSize] = useState('1K')
       const [count, setCount] = useState(1)
       const [format, setFormat] = useState('jpeg')
-      const [refs, setRefs] = useState('')
+      const [refs, setRefs] = useState(() => (typeof draft.refs === 'string' ? draft.refs : ''))
       const [refHints, setRefHints] = useState([])
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
+      // 出图可能要十分钟：把「已经等了多久」显示出来，别让人以为卡死。
+      const [startedAt, setStartedAt] = useState(0)
+      const [clock, setClock] = useState(0)
 
       const providers = config?.providers ?? []
       const current = providers.find(item => item.id === provider) ?? providers[0]
       const isGemini = current?.kind === 'gemini-image'
+      const fourPanel = layout === FOUR_PANEL
+
+      useEffect(() => {
+        store.draft = { prompt, layout, refs }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [prompt, layout, refs])
+
+      useEffect(() => {
+        if (!busy) return undefined
+        const timer = setInterval(() => setClock(Date.now()), 1000)
+        return () => clearInterval(timer)
+      }, [busy])
+      const waited = busy && startedAt ? Math.max(0, Math.round((clock - startedAt) / 1000)) : 0
 
       // 模型候选 = 这条线路「默认模型」里勾的那几个，不去读中转站全量清单。
       // 线路配了模型就一直用下拉；从历史带进来的模型不在清单里时，临时把它补成一个选项，
@@ -394,6 +454,7 @@ window.__ModuleLoader__.load({
         if (store.appliedSeed === store.seedSeq) return
         store.appliedSeed = store.seedSeq
         if (typeof seed.prompt === 'string') setPrompt(seed.prompt)
+        if (seed.layout) setLayout(seed.layout)
         if (seed.provider) setProvider(seed.provider)
         if (seed.model) setModel(seed.model)
         if (seed.size) setSize(seed.size)
@@ -429,12 +490,54 @@ window.__ModuleLoader__.load({
         setRefHints([])
       }, [])
 
+      /** 切「单张 / 四面板」：四面板必须方图（2x2 拼非方图会被压扁），顺手把尺寸对齐。 */
+      const changeLayout = useCallback(value => {
+        setLayout(value)
+        setPreview('')
+        setPreviewOpen(false)
+        if (value !== FOUR_PANEL) return
+        if (isGemini) {
+          setRatio('1:1')
+          return
+        }
+        setSize(prev => {
+          const hit = /^(\d{2,5})x(\d{2,5})$/i.exec(String(prev ?? '').trim().replace(/×/g, 'x'))
+          return hit && hit[1] === hit[2] ? prev : '1024x1024'
+        })
+      }, [isGemini])
+
+      /** 预览「按 SKILL 拼出来的整段提示词」：拼法在宿主，面板只显示，不改。 */
+      const loadPreview = useCallback(async () => {
+        if (previewOpen) {
+          setPreviewOpen(false)
+          return
+        }
+        if (!prompt.trim()) {
+          setError('先写角色描述，再预览拼好的提示词')
+          return
+        }
+        try {
+          const data = await api('/prompt-preview', {
+            method: 'POST',
+            body: JSON.stringify({ layout: FOUR_PANEL, prompt: prompt.trim() }),
+          })
+          setPreview(String(data.prompt ?? ''))
+          setPreviewOpen(true)
+          setError('')
+        } catch (problem) {
+          setError(String(problem.message ?? problem))
+        }
+      }, [previewOpen, prompt])
+
       const submit = useCallback(async () => {
         if (!prompt.trim() || busy) return
         setBusy(true)
         setError('')
+        setStartedAt(Date.now())
+        setClock(Date.now())
         try {
           const body = { prompt: prompt.trim(), provider: current?.id, model: (model || modelValue).trim() || undefined, n: count }
+          if (layout === FOUR_PANEL) body.layout = FOUR_PANEL
           if (isGemini) {
             body.aspectRatio = ratio
             body.imageSize = imageSize
@@ -445,15 +548,20 @@ window.__ModuleLoader__.load({
           body.outputFormat = format
           const list = refs.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
           if (list.length > 0) body.referenceImages = list
-          const data = await api('/generate', { method: 'POST', body: JSON.stringify(body) })
+          // 交给宿主在后台跑，再轮询状态：慢线路不再把浏览器连接挂到超时。
+          const started = await api('/generate', { method: 'POST', body: JSON.stringify({ ...body, async: true }) })
+          const data = await waitPanelJob(started.id)
           pushResult(data, body.prompt)
           void loadHistory()
         } catch (problem) {
-          setError(String(problem.message ?? problem))
+          const text = String(problem?.message ?? problem)
+          setError(/Failed to fetch/i.test(text)
+            ? `${text}（浏览器没拿到宿主的响应：看一眼宿主进程是不是被重启了，或者换条线路再试）`
+            : text)
         } finally {
           setBusy(false)
         }
-      }, [prompt, busy, current?.id, model, modelValue, count, isGemini, ratio, imageSize, size, quality, format, refs])
+      }, [prompt, busy, current?.id, model, modelValue, count, isGemini, ratio, imageSize, size, quality, format, refs, layout])
 
       return h('div', { className: 'is-form' },
         h('label', { className: 'is-label' }, '提示词'),
@@ -467,6 +575,32 @@ window.__ModuleLoader__.load({
             if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') submit()
           },
         }),
+        h('div', { className: 'is-field' },
+          h('label', { className: 'is-label' }, '画面'),
+          h('select', {
+            className: 'is-input',
+            value: layout,
+            onChange: event => changeLayout(event.target.value),
+          }, LAYOUTS.map(([value, text]) => h('option', { key: value, value }, text))),
+          fourPanel
+            ? h('div', { className: 'is-hint' },
+              '四面板：上面只写角色本身（谁、年纪、体型、脸、发型、服装、装备、气质），宿主按角色四图 SKILL 拼成 2x2 设定图（正脸 / 侧脸 / 正面身无脸 / 背面身，冷灰棚拍 #606570），画布自动改方图。')
+            : null,
+          fourPanel
+            ? h('div', { className: 'is-row' },
+              h('button', { className: 'is-btn is-mini', onClick: loadPreview }, previewOpen ? '收起拼好的提示词' : '看看拼出来的提示词'),
+              h('span', { className: 'is-hint' }, '预览和真正发出去的是同一段'),
+            )
+            : null,
+          fourPanel && previewOpen
+            ? h('textarea', {
+              className: 'is-textarea is-short',
+              rows: 10,
+              readOnly: true,
+              value: preview,
+            })
+            : null,
+        ),
         h('div', { className: 'is-field' },
           h('label', { className: 'is-label' }, '线路'),
           h('select', {
@@ -579,9 +713,13 @@ window.__ModuleLoader__.load({
             className: 'is-btn is-primary',
             disabled: busy || !prompt.trim(),
             onClick: submit,
-          }, busy ? '生成中…' : '生成（Ctrl+Enter）'),
+          }, busy ? `生成中…（已等 ${formatWait(waited)}）` : '生成（Ctrl+Enter）'),
         ),
-        h('div', { className: 'is-hint' }, 'low + 1024² 最便宜；改图会多收输入图的钱。结果在右边。'),
+        busy
+          ? h('div', { className: 'is-hint' }, '四面板 / 改图这条线路实测要 3–10 分钟（我刚测的一张 9 分 53 秒），别关面板；出图会自动显示在右边。')
+          : !prompt.trim()
+            ? h('div', { className: 'is-hint' }, '提示词是空的——在上面「提示词」框里写角色描述，这个按钮才会亮。')
+            : h('div', { className: 'is-hint' }, 'low + 1024² 最便宜；改图会多收输入图的钱。结果在右边。'),
         error ? h('div', { className: 'is-error' }, error) : null,
       )
     }
@@ -619,6 +757,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'is-hist-text' },
             h('div', { className: 'is-hist-prompt' }, item.prompt || '(空提示词)'),
             h('div', { className: 'is-dim' },
+              item.params?.layout === FOUR_PANEL ? h('span', { className: 'is-badge' }, '四面板') : null,
               item.originId ? h('span', { className: 'is-badge is-badge-ghost' }, '衍生') : null,
               `${item.model ?? '?'} · ${item.shape ?? ''} · ${item.source === 'panel' ? '面板' : '对话'}`),
             gallery.length > 1 ? h('div', { className: 'is-dim' }, `含 ${gallery.length} 张（高清版/局部改）`) : null,
@@ -1398,7 +1537,8 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         try {
-          const data = await api('/inpaint', {
+          // 局部修改每块都是一次改图请求，几分钟起步：同样后台跑 + 轮询。
+          const started = await api('/inpaint', {
             method: 'POST',
             body: JSON.stringify({
               source: path,
@@ -1407,8 +1547,10 @@ window.__ModuleLoader__.load({
               provider: current?.id,
               model: (modelValue || model).trim() || undefined,
               quality,
+              async: true,
             }),
           })
+          const data = await waitPanelJob(started.id)
           await onDone(`已按 ${ready.length} 块标记修改：${(data.files ?? []).join('  ')}（${data.seconds ?? '?'}s）`)
         } catch (problem) {
           setError(String(problem.message ?? problem))
@@ -1547,7 +1689,7 @@ window.__ModuleLoader__.load({
             loadHistory, mutateHistory, upscaleHistory, focusHistory, imagesOf,
             StudioPage, ImageStage, GenerateForm, HistoryList, HistoryCard, ConfigPane,
             ProviderCard, NewProviderForm, ModelList, InpaintEditor, LightboxLayer, InpaintLayer, PanelIcon,
-            splitModels, bumpSize, highSpec, ratioFromSize,
+            splitModels, bumpSize, highSpec, ratioFromSize, FOUR_PANEL, LAYOUTS,
             // 自检用：main 面板的 inject 求值失败时，这里能看到原因（正常为 null）
             get layoutError() { return layoutError },
           }
