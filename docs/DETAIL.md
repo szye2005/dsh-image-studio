@@ -331,6 +331,14 @@ DSH 的插件页不是一个「要插件自己注册」的界面，而是把 pro
 - 局部重绘：中间步（`dsh-image-studio-step-*.png`）**必须 PNG**——反复改图不能叠加压缩噪声，遮罩本身也要 alpha；只有最后落地那一张走 `settleFormat()`。
 - 自检：`tools/test-panel.mjs` 新增 6 项（不传格式时 body 带 `output_format=jpeg`；假线路回 PNG 时存成 `.png` 并给说明；历史记 `outputFormat=png` + `requestedOutputFormat=jpeg`；明确要 `png` 时存 `.png` 且不多嘴；`tiff` 直接报错；`normalizeFormat`/`sniffFormat`/`extensionOf`/`withExtension` 单测）；`tools/test-client.mjs` 新增 2 项（出图页有格式下拉且默认 `jpeg`、请求带 `body.outputFormat = format`）。
 
+## 放大浮层：缩放比例 / 打开位置 / 下载（v1.5.6）
+
+- **缩放比例**：`lightbox.value.zoom`（`'fit'` 或 25/50/100/150/200，`openLightbox` 默认 `'fit'`，`setLightboxZoom` 改，换图 `stepLightbox` 保留）。百分比按**原图像素**算：`LightboxLayer` 里 `onLoad` 记 `naturalWidth/Height`，非 fit 时给 img 内联 `width: natural.w * zoom / 100`（`maxWidth/maxHeight` 置 none）。fit 时维持原 CSS（`max-width:94vw;max-height:82vh;object-fit:contain`）。
+- 放大后不裁顶：img 外面包一层 `.is-lightbox-stage`（`flex:1;min-height:0;display:flex;overflow:auto`），img 用 `margin:auto`——flex 居中 + overflow 滚动会把超出部分裁在起点侧，`margin:auto` 是标准解法。
+- **打开位置**：宿主新增 `POST /reveal`（本机限定，在 `isLocalRequest` 之后）：`stat` 确认是文件后 `spawn('explorer.exe', ['/select,'+file], {detached,stdio:'ignore'}).unref()`——**explorer 成功也返回退出码 1，所以只点火不等退出**；darwin 用 `open -R`，Linux 退回 `xdg-open <所在目录>`。失败（400 缺参 / 404 文件不存在）挂在 `lightbox.value.error`，浮层底栏下面一行红字显示。
+- **下载**：`<a class="is-btn" href=fileUrl(path) download=文件名>`——同源 `/file`，`download` 属性直接生效，不用宿主参与。
+- 自检：`test-panel.mjs` 2 项（缺 path 400、不存在 404 且不去拉 explorer）；`test-client.mjs` 7 项（下拉/按 natural 算/舞台滚动/`/reveal`/`a[download]` 源码断言 + 功能：打开默认 fit、`setLightboxZoom(150)` 生效）。
+
 
 
 

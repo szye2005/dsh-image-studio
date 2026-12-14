@@ -298,6 +298,18 @@ if (internals) {
   check('openLightbox 把 recordId 带进浮层', internals.lightbox.value?.recordId === 'rec-9', JSON.stringify(internals.lightbox.value ?? null))
   internals.closeLightbox()
   check('局部修改完成后指回原记录的新衍生图', source.includes('history.items.find(row => row.id === value.originId)') && source.includes('focusHistory(origin,'))
+
+  /* ---------------- 放大浮层：缩放 / 打开位置 / 下载 ---------------- */
+  check('放大浮层有缩放比例下拉（25–200% + 适合窗口）', source.includes('is-lightbox-zoom') && source.includes("'缩放至适合窗口'") && source.includes('[25, 50, 100, 150, 200]'))
+  check('缩放按原图像素算（naturalWidth × 百分比）', source.includes('natural.w * zoom / 100'))
+  check('放大后可滚动看全幅（舞台滚动 + margin:auto）', source.includes('is-lightbox-stage') && source.includes('margin:auto'))
+  check('放大浮层有「打开位置」（走宿主 /reveal）', source.includes("api('/reveal'") && source.includes("'打开位置'"))
+  check('放大浮层有下载（a[download] 指回 /file）', source.includes('href: fileUrl(path),') && source.includes('download: path.split'))
+  internals.openLightbox()
+  check('打开浮层默认适合窗口', internals.lightbox.value?.zoom === 'fit', JSON.stringify(internals.lightbox.value?.zoom))
+  internals.setLightboxZoom(150)
+  check('缩放比例可改，换图不丢', internals.lightbox.value?.zoom === 150, JSON.stringify(internals.lightbox.value?.zoom))
+  internals.closeLightbox()
   render('局部修改编辑器', internals.InpaintEditor, {
     path: 'D:\\pics\\a.png',
     originId: 'rec-1',

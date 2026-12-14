@@ -9,7 +9,8 @@
  * 所以「换中转站」= 改 baseUrl + 换 key，不用改代码。
  */
 import { appendFileSync } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, extname, isAbsolute, join, resolve, sep as SEP } from 'node:path'
 import { defineTool } from './runtime.js'
@@ -899,6 +900,31 @@ export function apply(ctx, config) {
         settled = true
         res.off?.('close', onClose)
       }
+    }
+
+    if (action === 'reveal' && req.method === 'POST') {
+      // 面板放大浮层里的「打开位置」：在系统文件管理器里选中这张图。
+      const body = (await readBody(req)) ?? {}
+      const target = String(body.path ?? '')
+      if (!target) return sendJson(res, 400, { error: '缺 path 参数' })
+      const file = resolve(target)
+      try {
+        if (!(await stat(file)).isFile()) throw new Error('not a file')
+      } catch {
+        return sendJson(res, 404, { error: `文件不存在：${file}` })
+      }
+      // explorer.exe 成功时也返回退出码 1，所以只点火、不等它退出。
+      const [command, args] = process.platform === 'win32'
+        ? ['explorer.exe', [`/select,${file}`]]
+        : process.platform === 'darwin'
+          ? ['open', ['-R', file]]
+          : ['xdg-open', [dirname(file)]] // Linux 没有通用的“选中”参数，退而打开所在目录
+      try {
+        spawn(command, args, { detached: true, stdio: 'ignore' }).unref()
+      } catch (error) {
+        return sendJson(res, 500, { error: `打不开文件位置：${error?.message ?? error}` })
+      }
+      return sendJson(res, 200, { ok: true })
     }
 
     if (action === 'inpaint' && req.method === 'POST') {

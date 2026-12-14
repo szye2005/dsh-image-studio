@@ -100,7 +100,7 @@ window.__ModuleLoader__.load({
     function openLightbox() {
       const focus = stage.focus
       if (!focus) return
-      lightbox.value = { paths: focus.paths, index: focus.index, prompt: focus.prompt ?? '', recordId: focus.recordId ?? null }
+      lightbox.value = { paths: focus.paths, index: focus.index, prompt: focus.prompt ?? '', recordId: focus.recordId ?? null, zoom: 'fit' }
       lightbox.notify()
     }
     function closeLightbox() {
@@ -112,6 +112,24 @@ window.__ModuleLoader__.load({
       if (!value) return
       const total = value.paths.length
       lightbox.value = { ...value, index: (value.index + delta + total) % total }
+      lightbox.notify()
+    }
+    function setLightboxZoom(zoom) {
+      const value = lightbox.value
+      if (!value) return
+      lightbox.value = { ...value, zoom }
+      lightbox.notify()
+    }
+    async function revealLightboxFile() {
+      const value = lightbox.value
+      if (!value) return
+      try {
+        await api('/reveal', { method: 'POST', body: JSON.stringify({ path: value.paths[value.index] }) })
+        if (lightbox.value) lightbox.value = { ...lightbox.value, error: '' }
+      } catch (problem) {
+        // 浮层上没有别的地方能报错，就挂在底栏下面一行。
+        if (lightbox.value) lightbox.value = { ...lightbox.value, error: `打不开文件位置：${String(problem?.message ?? problem)}` }
+      }
       lightbox.notify()
     }
     function openInpaint(value) {
@@ -1403,6 +1421,8 @@ window.__ModuleLoader__.load({
     /* ---------------- 浮层：放大预览 ---------------- */
     function LightboxLayer() {
       const value = useSignal(lightbox, () => lightbox.value)
+      // 缩放按「原图像素」算百分比，所以得先拿到 naturalWidth/Height。
+      const [natural, setNatural] = useState(null)
 
       // ← → 切同一条记录的其它图，Esc 只关预览（别把主面板上的操作一起带倒）。
       // 用捕获阶段拦下来，别处就收不到这个键了。
@@ -1423,37 +1443,70 @@ window.__ModuleLoader__.load({
       }, [value])
 
       if (!value) return null
+      const path = value.paths[value.index]
+      const zoom = value.zoom ?? 'fit'
+      // 百分比按原图像素算；natural 还没到手就先按适合窗口画。
+      const imgStyle = zoom !== 'fit' && natural
+        ? { width: `${Math.round(natural.w * zoom / 100)}px`, maxWidth: 'none', maxHeight: 'none' }
+        : null
       return h('div', {
         className: 'is-lightbox',
         onClick: closeLightbox,
         title: value.paths.length > 1 ? '← → 换图，点背景关闭' : '点任意处关闭',
       },
-        h('img', {
-          className: 'is-lightbox-img',
-          src: fileUrl(value.paths[value.index]),
-          alt: value.prompt,
-          onClick: event => event.stopPropagation(),
-        }),
+        h('div', { className: 'is-lightbox-stage' },
+          h('img', {
+            className: 'is-lightbox-img',
+            src: fileUrl(path),
+            alt: value.prompt,
+            style: imgStyle,
+            onLoad: event => setNatural({ w: event.target.naturalWidth, h: event.target.naturalHeight }),
+            onClick: event => event.stopPropagation(),
+          }),
+        ),
         h('div', { className: 'is-lightbox-bar' },
           value.paths.length > 1
             ? h('button', { className: 'is-btn is-lightbox-nav', onClick: event => { event.stopPropagation(); stepLightbox(-1) } }, '‹ 上一张')
             : null,
           h('code', { className: 'is-lightbox-path' }, value.paths.length > 1
-            ? `${value.index + 1} / ${value.paths.length} · ${value.paths[value.index]}`
-            : value.paths[value.index]),
+            ? `${value.index + 1} / ${value.paths.length} · ${path}`
+            : path),
           value.paths.length > 1
             ? h('button', { className: 'is-btn is-lightbox-nav', onClick: event => { event.stopPropagation(); stepLightbox(1) } }, '下一张 ›')
             : null,
+          h('select', {
+            className: 'is-btn is-lightbox-zoom',
+            value: String(zoom),
+            title: '缩放比例（100% 是原图像素，放大后可在浮层里滚动看全幅）',
+            onClick: event => event.stopPropagation(),
+            onChange: event => setLightboxZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value)),
+          },
+            ...[25, 50, 100, 150, 200].map(pct => h('option', { value: String(pct) }, `${pct}%`)),
+            h('option', { value: 'fit' }, '缩放至适合窗口'),
+          ),
+          h('button', {
+            className: 'is-btn',
+            title: '在文件管理器里选中这张图',
+            onClick: event => { event.stopPropagation(); revealLightboxFile() },
+          }, '打开位置'),
+          h('a', {
+            className: 'is-btn',
+            href: fileUrl(path),
+            download: path.split(/[\\/]/).pop(),
+            title: '把这张图存到浏览器下载目录',
+            onClick: event => event.stopPropagation(),
+          }, '下载'),
           h('button', {
             className: 'is-btn is-primary',
             onClick: event => {
               event.stopPropagation()
-              openInpaint({ path: value.paths[value.index], originId: value.recordId ?? null, prompt: value.prompt })
+              openInpaint({ path, originId: value.recordId ?? null, prompt: value.prompt })
               closeLightbox()
             },
           }, '局部修改'),
           h('button', { className: 'is-btn', onClick: event => { event.stopPropagation(); closeLightbox() } }, '关闭'),
         ),
+        value.error ? h('div', { className: 'is-lightbox-err' }, value.error) : null,
       )
     }
 
@@ -1692,7 +1745,7 @@ window.__ModuleLoader__.load({
           window.__dshImageStudio = {
             store, stage, history, lightbox, inpaint, configStore, PANEL_ID,
             setSection, pushSeed, resetTransient, setFocus, stepFocus, pushResult, reuseRecord,
-            openLightbox, closeLightbox, stepLightbox, openInpaint, closeInpaint,
+            openLightbox, closeLightbox, stepLightbox, setLightboxZoom, revealLightboxFile, openInpaint, closeInpaint,
             loadHistory, mutateHistory, upscaleHistory, focusHistory, imagesOf,
             StudioPage, ImageStage, GenerateForm, HistoryList, HistoryCard, ConfigPane,
             ProviderCard, NewProviderForm, ModelList, InpaintEditor, LightboxLayer, InpaintLayer, PanelIcon,
@@ -1776,12 +1829,17 @@ html[data-platform='darwin'] .is-page{padding-top:var(--dsh-frame-top-clearance,
 .is-edit-row>.is-input{flex:1 1 auto;min-width:0}
 .is-edit .is-input,.is-edit .is-select{color:#111}
 .is-lightbox{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;background:rgba(0,0,0,.78);cursor:zoom-out}
-.is-lightbox-img{max-width:94vw;max-height:82vh;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.6);object-fit:contain;background:#111;cursor:default}
-.is-lightbox-bar{display:flex;align-items:center;gap:10px;max-width:94vw}
+.is-lightbox-stage{flex:1 1 auto;min-height:0;display:flex;overflow:auto;width:100%}
+.is-lightbox-img{margin:auto;max-width:94vw;max-height:82vh;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.6);object-fit:contain;background:#111;cursor:default}
+.is-lightbox-bar{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;max-width:94vw}
 .is-lightbox-path{font-size:11px;color:#d0d0d0;word-break:break-all;white-space:normal}
 .is-lightbox-bar>.is-btn{cursor:pointer;flex:0 0 auto}
+.is-lightbox-bar>a.is-btn{display:inline-flex;align-items:center;text-decoration:none;color:inherit}
+.is-lightbox-zoom{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.26)}
+.is-lightbox-zoom option{color:#111;background:#fff}
 .is-lightbox-nav{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.26)}
 .is-lightbox-nav:hover{background:rgba(255,255,255,.2)}
+.is-lightbox-err{font-size:12px;color:#ffb4b4;max-width:94vw}
 .is-provider{border:1px solid var(--dsw-alias-border-l2);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;background:var(--dsw-alias-bg-layer-2)}
 .is-provider-head{display:flex;align-items:center;gap:8px;font-size:13px}
 .is-dim{color:var(--dsw-alias-label-secondary);font-size:11px}

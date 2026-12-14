@@ -83,6 +83,11 @@ check('外网地址访问被拒', remote.status === 403, String(remote.status))
 const missing = await call('GET', '/_dsh-image-studio/nope')
 check('未知接口 404', missing.status === 404)
 
+const revealNoPath = await call('POST', '/_dsh-image-studio/reveal', {})
+check('reveal 缺 path 400', revealNoPath.status === 400, String(revealNoPath.status))
+const revealGone = await call('POST', '/_dsh-image-studio/reveal', { path: 'D:\\不存在\\没有这个文件.png' })
+check('reveal 文件不存在 404（不会去拉 explorer）', revealGone.status === 404 && revealGone.body.includes('文件不存在'), String(revealGone.status))
+
 /* ---------------- 线路增删 ---------------- */
 const added = await call('POST', '/_dsh-image-studio/config', {
   provider: 'my-relay',

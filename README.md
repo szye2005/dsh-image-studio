@@ -126,7 +126,7 @@ image_generate prompt="换成黑色缎面吊带 + 白色毛绒外套，脸和发
 
 ### 历史
 
-每张图都记进 `$DSH_HOME/image-studio/history.json`。面板里每条是一张卡片（缩略图 + 提示词 + 线路/模型/尺寸/耗时），能 **放大**（全屏浮层，同一条记录有多张图时按 ← → 切换）、**复用参数**、**拿这张改图**、**改提示词**、**删记录**、**删记录+图**（连磁盘文件一起删），列表顶上「清空」一次清完（只清记录，不删图）。
+每张图都记进 `$DSH_HOME/image-studio/history.json`。面板里每条是一张卡片（缩略图 + 提示词 + 线路/模型/尺寸/耗时），能 **放大**（全屏浮层，同一条记录有多张图时按 ← → 切换；浮层里有 **缩放比例** 下拉 25–200% / 适合窗口、**打开位置**（在文件管理器里选中这张图）、**下载**）、**复用参数**、**拿这张改图**、**改提示词**、**删记录**、**删记录+图**（连磁盘文件一起删），列表顶上「清空」一次清完（只清记录，不删图）。
 
 > 「改提示词」一定要带 `op:'edit'`：0.1.x 漏发过这个字段，宿主把只带 id 的 POST 当成删记录执行了。已经丢掉的记录找不回来，但图还在磁盘上的话可以用 `tools/rebuild-history.mjs` 从图重建（提示词写成 `(重建：原提示词已丢失)`，图、路径、时间都是真的）。
 
@@ -205,6 +205,7 @@ POST /_dsh-image-studio/inpaint           局部修改：{source, originId, prov
                                           坐标按原图像素；逐块建遮罩重绘，结果作为「局部改」衍生图挂回 originId
                                           同样支持 async:true + 上面的状态接口
 POST /_dsh-image-studio/pick-dir          打开系统文件夹选择框（桌面版本机），返回 {path}；没有原生选择器时 501
+POST /_dsh-image-studio/reveal            在系统文件管理器里选中这张图：{path}；文件不存在 404
 GET  /_dsh-image-studio/history           读历史记录
 POST /_dsh-image-studio/history           {op:"clear"} 清空；{op:"edit",id,prompt} 改提示词；{id} 删一条；{id,withFile:true} 连图一起删
 GET  /_dsh-image-studio/file?p=<绝对路径> 回显图片（只放行工作区、出图目录和本进程刚生成的图）
