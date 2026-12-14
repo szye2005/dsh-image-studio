@@ -285,6 +285,19 @@ if (internals) {
   )
   check('局部修改把屏幕坐标换算成原图像素', source.includes('natural.width / box.width'))
   check('局部改的衍生图有「局部改」角标', source.includes("kind === 'derived-inpaint'") && source.includes("'局部改'"))
+  // 回归：局部修改必须挂回原记录（attachDerivative），不能再长出一条新记录。
+  check('放大浮层带原记录 id', source.includes('recordId: focus.recordId ?? null'))
+  check(
+    '放大浮层里的「局部修改」把记录 id 传下去（不再写死 null）',
+    source.includes('originId: value.recordId ?? null') && !source.includes('originId: null, prompt: value.prompt'),
+  )
+  check('右栏「局部修改」用按路径回查到的记录 id', source.includes('originId: record?.id ?? null'))
+  check('刚出的图也带记录 id（宿主返回体里的 record）', source.includes('item.id ?? item.record?.id ?? null'))
+  internals.stage.focus = { source: 'history', key: 'rec-9', paths: ['D:\\pics\\a.png'], entries: [{ path: 'D:\\pics\\a.png', kind: 'origin' }], index: 0, prompt: 'x', recordId: 'rec-9' }
+  internals.openLightbox()
+  check('openLightbox 把 recordId 带进浮层', internals.lightbox.value?.recordId === 'rec-9', JSON.stringify(internals.lightbox.value ?? null))
+  internals.closeLightbox()
+  check('局部修改完成后指回原记录的新衍生图', source.includes('history.items.find(row => row.id === value.originId)') && source.includes('focusHistory(origin,'))
   render('局部修改编辑器', internals.InpaintEditor, {
     path: 'D:\\pics\\a.png',
     originId: 'rec-1',

@@ -93,14 +93,14 @@ window.__ModuleLoader__.load({
       stage.results = [item, ...stage.results].slice(0, 24)
       const paths = item.files ?? []
       if (paths.length > 0) {
-        setFocus({ source: 'result', key: paths[0], paths, entries: paths.map(path => ({ path, kind: 'origin' })), index: 0, prompt, recordId: item.id ?? null, title: `${item.model} · ${item.shape} · ${item.seconds}s` })
+        setFocus({ source: 'result', key: paths[0], paths, entries: paths.map(path => ({ path, kind: 'origin' })), index: 0, prompt, recordId: item.id ?? item.record?.id ?? null, title: `${item.model} · ${item.shape} · ${item.seconds}s` })
       }
       stage.notify()
     }
     function openLightbox() {
       const focus = stage.focus
       if (!focus) return
-      lightbox.value = { paths: focus.paths, index: focus.index, prompt: focus.prompt ?? '' }
+      lightbox.value = { paths: focus.paths, index: focus.index, prompt: focus.prompt ?? '', recordId: focus.recordId ?? null }
       lightbox.notify()
     }
     function closeLightbox() {
@@ -890,7 +890,7 @@ window.__ModuleLoader__.load({
           current ? h('button', { className: 'is-btn is-mini', onClick: copyPath }, '复制路径') : null,
           current ? h('button', {
             className: 'is-btn is-mini',
-            onClick: () => openInpaint({ path: current, originId: focus.recordId ?? null, prompt: focus.prompt ?? '' }),
+            onClick: () => openInpaint({ path: current, originId: record?.id ?? null, prompt: focus.prompt ?? '' }),
           }, '局部修改') : null,
           record ? h('button', {
             className: 'is-btn is-mini',
@@ -1448,7 +1448,7 @@ window.__ModuleLoader__.load({
             className: 'is-btn is-primary',
             onClick: event => {
               event.stopPropagation()
-              openInpaint({ path: value.paths[value.index], originId: null, prompt: value.prompt })
+              openInpaint({ path: value.paths[value.index], originId: value.recordId ?? null, prompt: value.prompt })
               closeLightbox()
             },
           }, '局部修改'),
@@ -1655,6 +1655,13 @@ window.__ModuleLoader__.load({
           history.toast = message
           history.notify()
           await loadHistory()
+          // 结果已经挂回原记录（不新增记录）：把右栏重新指到那条记录，
+          // 停在刚出的「局部改」衍生图上，原图旁边那条缩略条立刻带上它。
+          const origin = value.originId ? history.items.find(row => row.id === value.originId) : null
+          if (origin) {
+            const gallery = imagesOf(origin)
+            focusHistory(origin, Math.max(0, gallery.length - 1))
+          }
         },
       })
     }
