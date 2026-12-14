@@ -310,6 +310,10 @@ if (internals) {
   internals.setLightboxZoom(150)
   check('缩放比例可改，换图不丢', internals.lightbox.value?.zoom === 150, JSON.stringify(internals.lightbox.value?.zoom))
   internals.closeLightbox()
+  check('放大后可按住拖动看图（拖的是舞台滚动）', source.includes('onPointerDown: startPan') && source.includes('stage.scrollLeft = scrollX - dx'))
+  check('图比视口小（没放大）时不触发拖动', source.includes('stage.scrollWidth <= stage.clientWidth'))
+  check('拖动松手不会误关浮层', source.includes('panDragged'))
+  check('放大/拖动时光标 grab/grabbing', source.includes("cursor: 'grab'") && source.includes('[data-panning]'))
   render('局部修改编辑器', internals.InpaintEditor, {
     path: 'D:\\pics\\a.png',
     originId: 'rec-1',

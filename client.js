@@ -1419,6 +1419,40 @@ window.__ModuleLoader__.load({
     }
 
     /* ---------------- 浮层：放大预览 ---------------- */
+    // 拖动看图刚结束时，紧随其后的 click 不能再关浮层（松手点常在图外）。
+    let panDragged = false
+    /** 按住图拖 = 滚 .is-lightbox-stage；只有图比视口大（放大过）才生效。 */
+    function startPan(event) {
+      if (event.button !== 0) return
+      const stage = event.target.closest?.('.is-lightbox-stage')
+      if (!stage) return
+      if (stage.scrollWidth <= stage.clientWidth && stage.scrollHeight <= stage.clientHeight) return
+      event.preventDefault()
+      const startX = event.clientX
+      const startY = event.clientY
+      const scrollX = stage.scrollLeft
+      const scrollY = stage.scrollTop
+      let moved = false
+      const onMove = moveEvent => {
+        const dx = moveEvent.clientX - startX
+        const dy = moveEvent.clientY - startY
+        if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return
+        if (!moved) {
+          moved = true
+          stage.dataset.panning = '1'
+        }
+        stage.scrollLeft = scrollX - dx
+        stage.scrollTop = scrollY - dy
+      }
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        delete stage.dataset.panning
+        if (moved) panDragged = true
+      }
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+    }
     function LightboxLayer() {
       const value = useSignal(lightbox, () => lightbox.value)
       // 缩放按「原图像素」算百分比，所以得先拿到 naturalWidth/Height。
@@ -1447,12 +1481,18 @@ window.__ModuleLoader__.load({
       const zoom = value.zoom ?? 'fit'
       // 百分比按原图像素算；natural 还没到手就先按适合窗口画。
       const imgStyle = zoom !== 'fit' && natural
-        ? { width: `${Math.round(natural.w * zoom / 100)}px`, maxWidth: 'none', maxHeight: 'none' }
+        ? { width: `${Math.round(natural.w * zoom / 100)}px`, maxWidth: 'none', maxHeight: 'none', cursor: 'grab', touchAction: 'none' }
         : null
       return h('div', {
         className: 'is-lightbox',
-        onClick: closeLightbox,
-        title: value.paths.length > 1 ? '← → 换图，点背景关闭' : '点任意处关闭',
+        onClick: () => {
+          if (panDragged) {
+            panDragged = false
+            return
+          }
+          closeLightbox()
+        },
+        title: value.paths.length > 1 ? '← → 换图，点背景关闭；放大后可按住拖动' : '点任意处关闭；放大后可按住拖动',
       },
         h('div', { className: 'is-lightbox-stage' },
           h('img', {
@@ -1460,6 +1500,8 @@ window.__ModuleLoader__.load({
             src: fileUrl(path),
             alt: value.prompt,
             style: imgStyle,
+            draggable: false,
+            onPointerDown: startPan,
             onLoad: event => setNatural({ w: event.target.naturalWidth, h: event.target.naturalHeight }),
             onClick: event => event.stopPropagation(),
           }),
@@ -1831,6 +1873,7 @@ html[data-platform='darwin'] .is-page{padding-top:var(--dsh-frame-top-clearance,
 .is-lightbox{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;background:rgba(0,0,0,.78);cursor:zoom-out}
 .is-lightbox-stage{flex:1 1 auto;min-height:0;display:flex;overflow:auto;width:100%}
 .is-lightbox-img{margin:auto;max-width:94vw;max-height:82vh;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.6);object-fit:contain;background:#111;cursor:default}
+.is-lightbox-stage[data-panning] .is-lightbox-img{cursor:grabbing!important}
 .is-lightbox-bar{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;max-width:94vw}
 .is-lightbox-path{font-size:11px;color:#d0d0d0;word-break:break-all;white-space:normal}
 .is-lightbox-bar>.is-btn{cursor:pointer;flex:0 0 auto}

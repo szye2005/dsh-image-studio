@@ -335,6 +335,7 @@ DSH 的插件页不是一个「要插件自己注册」的界面，而是把 pro
 
 - **缩放比例**：`lightbox.value.zoom`（`'fit'` 或 25/50/100/150/200，`openLightbox` 默认 `'fit'`，`setLightboxZoom` 改，换图 `stepLightbox` 保留）。百分比按**原图像素**算：`LightboxLayer` 里 `onLoad` 记 `naturalWidth/Height`，非 fit 时给 img 内联 `width: natural.w * zoom / 100`（`maxWidth/maxHeight` 置 none）。fit 时维持原 CSS（`max-width:94vw;max-height:82vh;object-fit:contain`）。
 - 放大后不裁顶：img 外面包一层 `.is-lightbox-stage`（`flex:1;min-height:0;display:flex;overflow:auto`），img 用 `margin:auto`——flex 居中 + overflow 滚动会把超出部分裁在起点侧，`margin:auto` 是标准解法。
+- **按住拖动看图**：img `onPointerDown: startPan`——`event.target.closest('.is-lightbox-stage')` 拿舞台，`scrollWidth/Height <= clientWidth/Height`（没放大）直接不生效；按住后 `pointermove` 改 `stage.scrollLeft/scrollTop`（位移 = 按下点 − 当前点），移动 <4px 不算拖（不误伤点击）；`draggable:false` + `preventDefault` 挡浏览器原生拖图；拖动中 `stage.dataset.panning='1'` 换 `grabbing` 光标，非 fit 时 img 内联 `cursor:grab;touchAction:none`。松手若真拖过，置模块级 `panDragged`，根节点 `onClick` 见它置位就吞掉这一次点击（松手点常在图外，否则会误关浮层）。
 - **打开位置**：宿主新增 `POST /reveal`（本机限定，在 `isLocalRequest` 之后）：`stat` 确认是文件后 `spawn('explorer.exe', ['/select,'+file], {detached,stdio:'ignore'}).unref()`——**explorer 成功也返回退出码 1，所以只点火不等退出**；darwin 用 `open -R`，Linux 退回 `xdg-open <所在目录>`。失败（400 缺参 / 404 文件不存在）挂在 `lightbox.value.error`，浮层底栏下面一行红字显示。
 - **下载**：`<a class="is-btn" href=fileUrl(path) download=文件名>`——同源 `/file`，`download` 属性直接生效，不用宿主参与。
 - 自检：`test-panel.mjs` 2 项（缺 path 400、不存在 404 且不去拉 explorer）；`test-client.mjs` 7 项（下拉/按 natural 算/舞台滚动/`/reveal`/`a[download]` 源码断言 + 功能：打开默认 fit、`setLightboxZoom(150)` 生效）。
