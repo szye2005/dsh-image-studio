@@ -1001,6 +1001,7 @@ window.__ModuleLoader__.load({
       const [apiKey, setApiKey] = useState('')
       const [model, setModel] = useState(provider.defaultModel ?? '')
       const [kind, setKind] = useState(provider.kind ?? 'openai-images')
+      const [proxy, setProxy] = useState(provider.proxy ?? '')
       const [busy, setBusy] = useState(false)
       const [note, setNote] = useState('')
       const [models, setModels] = useState([])
@@ -1010,10 +1011,11 @@ window.__ModuleLoader__.load({
         setBaseUrl(provider.baseUrl ?? '')
         setModel(provider.defaultModel ?? '')
         setKind(provider.kind ?? 'openai-images')
+        setProxy(provider.proxy ?? '')
         setApiKey('')
         setModels([])
         setPicked([])
-      }, [provider.id, provider.baseUrl, provider.defaultModel, provider.kind])
+      }, [provider.id, provider.baseUrl, provider.defaultModel, provider.kind, provider.proxy])
 
       const run = async (task) => {
         setBusy(true)
@@ -1028,7 +1030,8 @@ window.__ModuleLoader__.load({
       }
 
       const save = () => run(async () => {
-        const body = { provider: provider.id, baseUrl: baseUrl.trim(), defaultModel: model.trim(), kind }
+        // proxy 总是带上：留空就是显式清掉代理换回直连
+        const body = { provider: provider.id, baseUrl: baseUrl.trim(), defaultModel: model.trim(), kind, proxy: proxy.trim() }
         if (apiKey.trim()) body.apiKey = apiKey.trim()
         await api('/config', { method: 'POST', body: JSON.stringify(body) })
         setApiKey('')
@@ -1067,6 +1070,7 @@ window.__ModuleLoader__.load({
             provider: provider.id,
             baseUrl: baseUrl.trim() || undefined,
             apiKey: apiKey.trim() || undefined,
+            proxy: proxy.trim() || undefined,
             kind,
           }),
         })
@@ -1114,6 +1118,17 @@ window.__ModuleLoader__.load({
             }),
           ),
         ),
+        h('div', { className: 'is-row' },
+          h('div', { className: 'is-field is-grow' },
+            h('label', { className: 'is-label' }, '代理（留空＝直连；保存时留空会清掉旧代理）'),
+            h('input', {
+              className: 'is-input',
+              value: proxy,
+              placeholder: 'http://127.0.0.1:7890（Clash/v2rayN 的 HTTP 混合端口；socks5 不支持）',
+              onChange: event => setProxy(event.target.value),
+            }),
+          ),
+        ),
         h('div', { className: 'is-row is-actions' },
           h('button', { className: 'is-btn', disabled: busy, onClick: fetchModels }, '获取模型'),
           h('span', { className: 'is-hint' }, '用当前 baseUrl + key 拉模型清单，勾上会写进默认模型'),
@@ -1135,6 +1150,7 @@ window.__ModuleLoader__.load({
       const [apiKey, setApiKey] = useState('')
       const [model, setModel] = useState('')
       const [kind, setKind] = useState('openai-images')
+      const [proxy, setProxy] = useState('')
       const [busy, setBusy] = useState(false)
       const [note, setNote] = useState('')
       const [open, setOpen] = useState(false)
@@ -1156,6 +1172,7 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({
               baseUrl: baseUrl.trim(),
               apiKey: apiKey.trim() || undefined,
+              proxy: proxy.trim() || undefined,
               kind,
             }),
           })
@@ -1186,6 +1203,7 @@ window.__ModuleLoader__.load({
               baseUrl: baseUrl.trim(),
               apiKey: apiKey.trim() || undefined,
               defaultModel: model.trim() || undefined,
+              proxy: proxy.trim() || undefined,
               kind,
             }),
           })
@@ -1195,6 +1213,7 @@ window.__ModuleLoader__.load({
           setBaseUrl('')
           setApiKey('')
           setModel('')
+          setProxy('')
           setModels([])
           setPicked([])
           setNote(`已加线路 ${name}，现在共 ${data.providers?.length ?? 0} 条`)
@@ -1239,6 +1258,17 @@ window.__ModuleLoader__.load({
           h('div', { className: 'is-field is-grow' },
             h('label', { className: 'is-label' }, 'key'),
             h('input', { className: 'is-input', type: 'password', value: apiKey, placeholder: 'sk-...', onChange: event => setApiKey(event.target.value) }),
+          ),
+        ),
+        h('div', { className: 'is-row' },
+          h('div', { className: 'is-field is-grow' },
+            h('label', { className: 'is-label' }, '代理（留空＝直连）'),
+            h('input', {
+              className: 'is-input',
+              value: proxy,
+              placeholder: 'http://127.0.0.1:7890（Clash/v2rayN 的 HTTP 混合端口；socks5 不支持）',
+              onChange: event => setProxy(event.target.value),
+            }),
           ),
         ),
         h('div', { className: 'is-row' },

@@ -114,11 +114,21 @@ DSH 跑在 Electron 里，主进程的全局 `fetch` 是 Chromium 网络栈，�
 
 代理规则对第二个中转站失效，于是插件里 `fetch failed`，用户看到「连不上」，但网络本身没问题。现在改成：
 
-- `requestBuffer(url, { method, headers, body, timeoutMs, signal, maxRedirects })` —— `node:https`/`node:http` 直发，`agent: false`（每请求新建连接，不被任何 agent/代理接管），超时用 `setTimeout + req.destroy`，取消用 `signal.addEventListener('abort')`，3xx 自动跟（最多 5 跳，且降级成 GET）。
+- `requestBuffer(url, { method, headers, body, timeoutMs, signal, maxRedirects, proxy })` —— `node:https`/`node:http` 直发，`agent: false`（每请求新建连接，不被任何 agent/代理接管），超时用 `setTimeout + req.destroy`，取消用 `signal.addEventListener('abort')`，3xx 自动跟（最多 5 跳，且降级成 GET）。
 - `buildMultipart(fields, files)` —— 自己拼 `multipart/form-data`（boundary + Buffer 拼装），不依赖全局 `FormData`/`Blob`，所以 `edits` 重试时可以重新拼 Body。
 - `describeNetworkError(error)` —— 把 `ENOTFOUND`（域名解析失败）、`ECONNREFUSED`（对方拒连）、`ECONNRESET`、超时、TLS/证书 翻成人话，拼进错误信息。
 - 用到的地方：`callJson()`（所有 API 请求）、`writeItem()`（中转返回 `url` 时下载图片）。
-- 副作用：**不再受代理影响**，同一台机器上代理开关、规则变化都不会再让插件忽好忽坏；代价是不跟随系统代理，若哪天要访问必须走代理的地址，得手动在 `transport.js` 里加 `http.Agent({ proxy })` 之类的支持。
+- 副作用：**不再受系统代理影响**，同一台机器上代理开关、规则变化都不会再让插件忽好忽坏。
+
+## 线路级代理（v1.6.0）：直连恒定，代理按线路 opt-in
+
+上表那台机器的教训反过来也成立：有的中转站（如 nexapi）**只有走代理才通**——直连 `connect ETIMEDOUT`，走 `http://127.0.0.1:10809` 200。所以代理不能是全局开关，只能是线路属性：
+
+- 线路可选字段 `proxy`（`settings.json` 里跟 `baseUrl` 平级）：`http://host:port` 或 `https://host:port`，支持 `http://user:pass@host:port`（发 `Proxy-Authorization: Basic`）。**socks5 不支持**——Clash/v2rayN 都同时开 HTTP 混合端口（7890/10809），填那个就够。不填＝直连，行为跟以前完全一样；填了的线路连 `/models`、出图、改图、下载返回的 `url` 全部走它，线路之间互不影响。
+- https 目标：`openTunnel()` 向代理发 `CONNECT host:443`，拿到裸 socket 后**自己 `tls.connect({socket, servername: host})`**——证书仍按目标域名校验，代理只见密文。http 目标：按转发格式，请求行是绝对 URL、`Host` 指向目标。
+- **坑（Node 内部机制）**：请求级 `createConnection` 会被**忽略**——`Agent.prototype.createSocket` 先 `options = {...options, ...this.options}` 再调 `this.createConnection(...)`，`https.Agent` 原型上的方法永远赢过 options（实测：给 request options 塞 `createConnection` 照样 `getaddrinfo ENOTFOUND`）。正确做法是 tunnel-agent 那套：建一个专用 `new https.Agent()`，把**实例属性** `agent.createConnection = () => tunnel` 指到加密隧道 socket。Node 24 内置的 `https.Agent` proxy 支持（`kProxyConfig`）不能指望——插件跑在 Electron 的旧 Node 里。
+- 清空：`proxy` 是唯一「空串生效」的 set 字段（面板/`image_config` 留空保存＝清掉代理换回直连；其它字段空串照旧被跳过）。
+- 自检：`tools/test-panel.mjs` 起了一个假 CONNECT 代理（CONNECT 后 `socket.destroy()`），断言「baseUrl 指向死端口但填了代理 → /models 成功」「代理看到绝对 URL 请求行」「带账号密码的代理发 Basic 头」「https 隧道确实发出 CONNECT 且错误是 TLS 断连不是 ENOTFOUND」「socks5 报清晰错误」「proxy 持久化 + 空串清除」。
 
 
 ## 为什么设置不写在 cordis.patch.yml
@@ -270,7 +280,7 @@ window.__ModuleLoader__.load({ id: 'dsh-image-studio', factory(require) { ... re
 
 **获取模型**
 
-- `POST /models`：body `{baseUrl, apiKey, kind}`，或只给 `{provider: '<已存在的线路 id>'}`（key 从保存的配置 / 环境变量里取，面板卡片上「获取模型」就是这么用的）。
+- `POST /models`：body `{baseUrl, apiKey, kind, proxy?}`，或只给 `{provider: '<已存在的线路 id>'}`（key 从保存的配置 / 环境变量里取，面板卡片上「获取模型」就是这么用的；已存在线路的 `proxy` 也会自动复用）。
 - 直接复用 `listModels()`：OpenAI 线路打 `<baseUrl>/models`，Gemini 线路（native）打 `<geminiRoot>/v1beta/models`，返回的 `id` 去掉 `models/` 前缀。
 - 返回 `{ok, count, models: [{name, imageish}]}`，按「像不像生图模型」（`IMAGE_MODEL_RE = /image|banana|dall|gpt-image|flux|seedream|qwen-image|sora|imagen/i`）排在前面。实测 queqiao 的 GPT 分组返回 5 个：`gpt-image-2`、`gpt-image-2.5-flare/sunburst`、`gpt-image-2.6-flare/sunburst`。
 - 面板勾选后即时把选中项用 `, ` 拼进「默认模型」输入框（模型字段本来就是自由文本，勾一个最省事；出图时按这个字段整串下发，所以要真出图就只留一个）。

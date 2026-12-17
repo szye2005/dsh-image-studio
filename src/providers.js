@@ -37,7 +37,7 @@ function looksLikeGroupError(text) {
   return /无可用渠道|model_not_found|not enabled for this group|no available channel|分组/i.test(String(text ?? ''))
 }
 
-/** 统一请求出口：直连（不走代理），给足超时，并把人话贴在错误里。 */
+/** 统一请求出口：线路没填 proxy 就直连，填了就走那条线路的代理；给足超时，并把人话贴在错误里。 */
 async function callJson(url, init, { signal, timeoutMs = 600000, provider } = {}) {
   let response
   try {
@@ -47,11 +47,15 @@ async function callJson(url, init, { signal, timeoutMs = 600000, provider } = {}
       body: init.body,
       timeoutMs,
       signal,
+      proxy: provider?.proxy || undefined,
     })
   } catch (error) {
     const cause = describeNetworkError(error)
+    const route = provider?.proxy
+      ? `这条线路走代理 ${provider.proxy}`
+      : '插件默认直连、不走系统代理（要走代理就在这条线路上填 proxy，如 http://127.0.0.1:7890）'
     throw new ProviderError(
-      `连不上 ${url}：${cause}。检查 baseUrl 是否可达、有没有写错协议/路径（插件是直连，不走系统代理）。`,
+      `连不上 ${url}：${cause}。检查 baseUrl 是否可达、有没有写错协议/路径（${route}）。`,
       { url, cause },
     )
   }

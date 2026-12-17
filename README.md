@@ -78,12 +78,15 @@ DSH 的「插件」页里能找到它——点进去就是使用说明（`docs/U
 | `baseUrl` | 中转站地址，带不带 `/v1` 都认 |
 | `apiKey` | 该中转站「生图分组」的 key；分组不对会报 `Image generation is not enabled for this group` |
 | `defaultModel` | 默认模型，可以逗号拼多个（面板下拉只列这几个） |
+| `proxy` | 可选：这条线路单独走的 HTTP/HTTPS 代理（如 `http://127.0.0.1:7890`）；不填＝直连 |
 
 **baseUrl 带不带 `/v1` 都行**：写 `https://你的中转` 会自动补 `/v1` 再试，404 就退回原样再试一次；写 `https://你的中转/v1`、`https://你的中转/openai/v1`（末段是版本号）则原样使用，尾部多余斜杠会被吃掉。Gemini 线路反过来，`/v1`、`/v1beta` 都会被剥掉再拼 `/v1beta/models/X:generateContent`。
 
+**直连和代理两条路各走各的**：插件默认恒定直连（不吃系统/环境代理，系统代理规则坏时不会被连累）；有的中转站反过来——只有走代理才通。给那条线路填 `proxy`（Clash/v2rayN 的 HTTP 混合端口，支持 `http://user:pass@host:port` 形式的代理账号密码；socks5 不支持）：https 目标走 CONNECT 隧道、证书仍按目标域名校验，http 目标按转发格式。没填的线路照旧直连，互不影响。
+
 看当前配置：`image_config action=show`；测通不通：`image_config action=test provider=my-relay`；删一条：`image_config action=delete provider=my-relay`。
 
-> `image_config` 和面板都**删不掉单个字段**（空串会被跳过）。要把默认模型清空，只能直接编辑 `settings.json` 写 `"defaultModel": ""`。
+> `image_config` 和面板都**删不掉单个字段**（空串会被跳过；`proxy` 是唯一例外——留空保存就是清掉代理换回直连）。要把默认模型清空，只能直接编辑 `settings.json` 写 `"defaultModel": ""`。
 
 ## 功能
 
@@ -195,7 +198,7 @@ image_generate prompt="换成黑色缎面吊带 + 白色毛绒外套，脸和发
 GET  /_dsh-image-studio/config            读线路配置（key 只回掩码和“有没有”）
 POST /_dsh-image-studio/config            改配置，字段同 image_config 的 set；op=delete-provider 删线路
 GET  /_dsh-image-studio/test?provider=    列该线路可用模型
-POST /_dsh-image-studio/models            拿一份模型清单：{baseUrl, apiKey, kind}（已存在的线路也可以只给 {provider} 复用保存的 key）
+POST /_dsh-image-studio/models            拿一份模型清单：{baseUrl, apiKey, kind, proxy?}（已存在的线路也可以只给 {provider} 复用保存的 key 和 proxy）
 POST /_dsh-image-studio/generate          出图，body 同 image_generate 的参数（会自动记进历史）
                                           带 async:true 时立刻回 {id}，结果用下面的状态接口轮询（面板就是这么用的，
                                           慢线路不会把浏览器连接挂到超时）；不带 async 就是原来那种同步返回
@@ -222,6 +225,7 @@ GET  /_dsh-image-studio/stat?p=<绝对路径> 检查参考图路径：漏了分�
 
 ## 踩坑记录
 
+- **某中转站直连超时、只有走代理才通**：插件默认恒定直连（不吃系统代理）。给这条线路填 `proxy`（Clash/v2rayN 的 HTTP 混合端口，如 `http://127.0.0.1:7890`），出图、改图、拉模型、下载全走它；留空保存就是清掉换回直连。
 - **`missing_reference_image` / 「上游未找到可编辑的参考图」**：中转站的提示词路由器把**这次请求**判成了「改图」。两种成因实测都遇到过：①这条线路的模型在上游只有图生图渠道；②提示词里有「改图味」的措辞——四面板模板里写 `body language shows the character's attitude; any signature prop stays the same item on the same side` 时必被拒，把这几句删掉、只留 `Same face, hair, outfit and colours in every panel` 就正常。排查顺序：先删负面/引用类措辞，再换线路（如 `cn.gptzzz.ai`）或带上 `referenceImages`。
 - **四面板慢到 9–10 分钟**：不是面板卡住，是提示词太长。同一张四格，2.8 KB 模板在 `cn.gptzzz.ai` 实测 592 秒（还可能撞上 600 秒超时），压到 ~650 字符后在 `cc.nexapi.tech` 只要 23 秒。四面板模板已按「短而全」重写，别再加形容词。
 - 请求 `output_format=jpeg`，回来的还是 PNG 字节（实测 `gptzzz.ai` 的 `gpt-image-2`：不报错、不 400，但字节还是 `89 50 4E 47`）。所以插件不看线路说什么，只看字节：能本地转就转成真 JPEG，转不动就按真实格式存成 `.png` 并告诉你「线路不认 output_format」。别信后缀，信文件头四个字节。

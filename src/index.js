@@ -150,10 +150,11 @@ function pickProvider(providers, requestedId, defaultId) {
   return providers[0]
 }
 
-async function itemBytes(item) {
+async function itemBytes(item, provider) {
   if (item.base64) return Buffer.from(item.base64, 'base64')
   if (item.url) {
-    const response = await requestBuffer(item.url, { timeoutMs: 300000 })
+    // 中转站回远程 URL 时，下载也走这条线路的代理（直连线路保持直连）
+    const response = await requestBuffer(item.url, { timeoutMs: 300000, proxy: provider?.proxy || undefined })
     if (response.status < 200 || response.status >= 300) {
       throw new ProviderError(`图片 URL 下载失败 HTTP ${response.status}`, { url: item.url })
     }
@@ -168,13 +169,13 @@ async function writeBytes(target, bytes) {
   return bytes
 }
 
-async function writeItem(item, target) {
-  return writeBytes(target, await itemBytes(item))
+async function writeItem(item, target, provider) {
+  return writeBytes(target, await itemBytes(item, provider))
 }
 
 export function apply(ctx, config) {
   const disposers = []
-  trace('apply：v1.5.4（出图改成后台任务+轮询，慢线路不再 Failed to fetch）')
+  trace('apply：v1.6.0（线路可单独配 proxy：不填直连、填了走那条代理，两条路各走各的）')
 
   /** 每次调用都重新读一遍设置文件：改完立刻生效，不必重启插件。 */
   async function currentSettings() {
@@ -270,7 +271,7 @@ export function apply(ctx, config) {
     for (let index = 0; index < result.items.length; index += 1) {
       const item = result.items[index]
       // 先看字节再定后缀：线路答应 jpeg 却回 PNG 字节时，宁可存成 .png 也不给假后缀
-      const settled = await settleFormat(await itemBytes(item), outputFormat)
+      const settled = await settleFormat(await itemBytes(item, provider), outputFormat)
       actualFormat = settled.format
       if (settled.note && !formatNotes.includes(settled.note)) formatNotes.push(settled.note)
       const target = withExtension(
@@ -437,7 +438,7 @@ export function apply(ctx, config) {
       const item = result.items?.[0]
       if (!item) throw new Error('线路没有返回图片')
       const stepPath = join(tmpdir(), `dsh-image-studio-step-${tag}-${index + 1}.png`)
-      lastBytes = await writeItem(item, stepPath)
+      lastBytes = await writeItem(item, stepPath, provider)
       working = lastBytes
       scratch.push(stepPath)
     }
@@ -536,8 +537,14 @@ export function apply(ctx, config) {
     } else if (providerId) {
       const existing = settings.providers.find(provider => provider.id === providerId)
       const entry = { id: providerId }
-      for (const field of ['label', 'kind', 'mode', 'baseUrl', 'apiKey', 'apiKeyEnv', 'defaultModel', 'defaultSize', 'defaultQuality', 'defaultImageSize']) {
-        if (patch[field] !== undefined && patch[field] !== '') entry[field] = patch[field]
+      for (const field of ['label', 'kind', 'mode', 'baseUrl', 'apiKey', 'apiKeyEnv', 'defaultModel', 'defaultSize', 'defaultQuality', 'defaultImageSize', 'proxy']) {
+        if (patch[field] === undefined) continue
+        // proxy 留空 = 显式清掉代理换回直连；其它字段留空 = 不动
+        if (patch[field] === '') {
+          if (field === 'proxy') entry[field] = ''
+          continue
+        }
+        entry[field] = patch[field]
       }
       if (!existing && !entry.baseUrl) throw new Error('新建线路至少要给 baseUrl。')
       if (!existing && !entry.kind) entry.kind = 'openai-images'
@@ -638,6 +645,7 @@ export function apply(ctx, config) {
       defaultQuality: { type: 'string', enum: ['low', 'medium', 'high', 'auto'], description: '这条线路的默认画质。' },
       defaultImageSize: { type: 'string', enum: ['1K', '2K', '4K'], description: '这条线路的默认分辨率档（Gemini 线路）。' },
       label: { type: 'string', description: '给人看的线路名。' },
+      proxy: { type: 'string', description: '这条线路的 HTTP/HTTPS 代理（如 http://127.0.0.1:7890，Clash 的 HTTP 混合端口）；留空＝直连，传空字符串＝清掉代理换回直连。socks5 不支持。' },
       defaultProvider: { type: 'string', description: '把哪条线路设为默认（image_generate 不传 provider 时用它）。' },
       outputDir: { type: 'string', description: '出图目录；相对路径按工作区算。空字符串=回落到默认 images 目录。' },
     },
@@ -763,6 +771,7 @@ export function apply(ctx, config) {
           defaultSize: provider.defaultSize ?? '',
           defaultQuality: provider.defaultQuality ?? '',
           defaultImageSize: provider.defaultImageSize ?? '',
+          proxy: provider.proxy ?? '',
           hasKey: Boolean(key),
           keyHint: maskKey(key),
         }
@@ -999,7 +1008,10 @@ export function apply(ctx, config) {
       if (!baseUrl) return sendJson(res, 400, { error: '先填接口地址 baseUrl' })
       if (!apiKey) return sendJson(res, 400, { error: '先填 key' })
       try {
-        const models = await listModels({ baseUrl, kind, mode: body.mode ?? saved?.mode }, { apiKey })
+        const models = await listModels(
+          { baseUrl, kind, mode: body.mode ?? saved?.mode, proxy: String(body.proxy ?? '') || saved?.proxy || '' },
+          { apiKey },
+        )
         const scored = models.map(name => ({ name, imageish: IMAGE_MODEL_RE.test(name) }))
           .sort((a, b) => Number(b.imageish) - Number(a.imageish) || a.name.localeCompare(b.name))
         return sendJson(res, 200, { ok: true, count: models.length, models: scored })

@@ -431,4 +431,11 @@ if (internals) {
   check('出图页有格式下拉，默认 jpeg',
     source.includes("const FORMATS = ['jpeg', 'png', 'webp']") && source.includes("useState('jpeg')") && source.includes("'格式'"))
   check('出图请求带上 outputFormat', source.includes('body.outputFormat = format'))
+
+  /* ---------------- 线路代理（直通/代理两条路都要能走） ---------------- */
+  check('线路卡片有代理输入框（留空＝直连）', source.includes('代理（留空＝直连') && source.includes('setProxy'))
+  check('保存线路时总是带上 proxy（留空＝清掉代理）', source.includes('proxy: proxy.trim() }'))
+  check('新增线路能带代理', source.includes('proxy: proxy.trim() || undefined'))
+  check('获取模型也走线路代理', (source.match(/proxy: proxy\.trim\(\) \|\| undefined/g) ?? []).length >= 2)
+  check('代理值从宿主回填', source.includes("setProxy(provider.proxy ?? '')"))
 }

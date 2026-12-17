@@ -158,6 +158,76 @@ check(
 )
 check('真实 HTTP 直连不走代理', originalFetch === globalThis.fetch, 'fetch 没被替换')
 
+/* ---------------- 代理：线路填了 proxy 走代理，没填还是直连 ---------------- */
+const { requestBuffer } = await import('../src/transport.js')
+const proxyHits = []
+const fakeProxy = createServer((req, res) => {
+  proxyHits.push({ url: req.url, auth: req.headers['proxy-authorization'] ?? '' })
+  res.writeHead(200, { 'content-type': 'application/json' })
+  res.end(MODELS)
+})
+fakeProxy.on('connect', (req, socket) => {
+  proxyHits.push({ url: `CONNECT ${req.url}` })
+  socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+  // 假代理不真转发：掐掉 socket，让后面的 TLS 握手必然失败——但 CONNECT 本身已证明换了路
+  socket.destroy()
+})
+await new Promise(done => fakeProxy.listen(0, '127.0.0.1', done))
+const proxyBase = `http://127.0.0.1:${fakeProxy.address().port}`
+
+// 直连必死的端口：走假代理能通，就证明请求真的换了路
+const deadRelay = createServer()
+await new Promise(done => deadRelay.listen(0, '127.0.0.1', done))
+const deadPort = deadRelay.address().port
+deadRelay.close()
+
+const viaProxy = await call('POST', '/_dsh-image-studio/models', {
+  baseUrl: `http://127.0.0.1:${deadPort}/v1`,
+  apiKey: 'sk-x',
+  proxy: proxyBase,
+})
+check('填了 proxy：直连必死的地址也能靠代理拉到模型', viaProxy.status === 200 && JSON.parse(viaProxy.body).count === 4, String(viaProxy.status))
+check('代理收到的是绝对 URL（http 转发格式）',
+  proxyHits.some(hit => hit.url === `http://127.0.0.1:${deadPort}/v1/models`),
+  proxyHits.map(hit => hit.url).join(','))
+
+await requestBuffer(`http://127.0.0.1:${deadPort}/x`, { proxy: `http://user:pass@127.0.0.1:${fakeProxy.address().port}` })
+check('代理带账号密码时发 Proxy-Authorization',
+  proxyHits.at(-1)?.auth === 'Basic ' + Buffer.from('user:pass').toString('base64'),
+  proxyHits.at(-1)?.auth)
+
+proxyHits.length = 0
+let tunnelError = ''
+try {
+  await requestBuffer('https://example.invalid/v1/models', { proxy: proxyBase, timeoutMs: 5000 })
+} catch (error) {
+  tunnelError = String(error?.message ?? error)
+}
+check('https 目标先让代理开 CONNECT 隧道',
+  proxyHits.some(hit => hit.url === 'CONNECT example.invalid:443'),
+  proxyHits.map(hit => hit.url).join(','))
+check('隧道后走的是 TLS 而不是本地 DNS（假代理掐 socket 后报 TLS/断连，不是 ENOTFOUND）',
+  tunnelError !== '' && !/ENOTFOUND|getaddrinfo/i.test(tunnelError),
+  tunnelError.slice(0, 70))
+
+let socksError = ''
+try {
+  await requestBuffer('https://example.invalid/', { proxy: 'socks5://127.0.0.1:1080' })
+} catch (error) {
+  socksError = String(error?.message ?? error)
+}
+check('socks5 代理给明确提示（只认 http/https）', socksError.includes('socks'), socksError.slice(0, 60))
+
+const setProxy = await call('POST', '/_dsh-image-studio/config', { provider: 'queqiao-gpt', proxy: 'http://127.0.0.1:9999' })
+check('proxy 能存进线路',
+  setProxy.status === 200 && JSON.parse(setProxy.body).providers?.find(item => item.id === 'queqiao-gpt')?.proxy === 'http://127.0.0.1:9999',
+  String(setProxy.status))
+const clearProxy = await call('POST', '/_dsh-image-studio/config', { provider: 'queqiao-gpt', proxy: '' })
+check('proxy 留空＝清掉代理换回直连',
+  clearProxy.status === 200 && JSON.parse(clearProxy.body).providers?.find(item => item.id === 'queqiao-gpt')?.proxy === '',
+  String(clearProxy.status))
+fakeProxy.close()
+
 /* ---------------- 历史记录 ---------------- */
 const empty = await call('GET', '/_dsh-image-studio/history')
 check('GET /history 初始为空', empty.status === 200 && JSON.parse(empty.body).items.length === 0)
